@@ -7,11 +7,16 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.transaction.annotation.Transactional;
 import java.util.List;
+import java.util.Collection;
 import java.util.Optional;
 
 public interface LawAttachmentRepository extends JpaRepository<LawAttachment, Long> {
     
     List<LawAttachment> findByLawId(Long lawId);
+
+    Optional<LawAttachment> findByIdAndLawId(Long id, Long lawId);
+
+    List<LawAttachment> findByLawIdIn(Collection<Long> lawIds);
     
     List<LawAttachment> findByLawIdAndLanguage(Long lawId, String language);
     

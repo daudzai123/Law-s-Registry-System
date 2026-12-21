@@ -26,6 +26,26 @@ public class DateConversionService {
         return date; // assume Hijri-Qamari
     }
 
+    public String toHijriQamari(String date, String calendarType) {
+        if (date == null || date.isBlank()) return date;
+        if (calendarType == null || calendarType.isBlank()) return toHijriQamariAuto(date);
+
+        return switch (calendarType.toLowerCase(java.util.Locale.ROOT)) {
+            case "gregorian" -> gregorianToHijriQamari(date);
+            case "shamsi" -> shamsiToHijriQamari(date);
+            case "hijri" -> date;
+            default -> toHijriQamariAuto(date);
+        };
+    }
+
+    public String detectCalendarType(String date) {
+        if (date == null || date.length() < 4) return "hijri";
+        int year = Integer.parseInt(date.substring(0, 4));
+        if (year > 1700) return "gregorian";
+        if (year >= 1300 && year <= 1500) return "shamsi";
+        return "hijri";
+    }
+
     private String gregorianToHijriQamari(String date) {
 
         LocalDate gregorian = LocalDate.parse(date);

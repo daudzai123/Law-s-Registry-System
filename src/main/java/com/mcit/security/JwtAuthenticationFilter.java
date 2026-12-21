@@ -1,61 +1,35 @@
 package com.mcit.security;
 
 import com.mcit.jwt.JwtUtilityClass;
-import com.mcit.service.MyUserDetailService;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
-import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.context.annotation.Configuration;
+import java.io.IOException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
-import org.springframework.security.core.userdetails.UserDetails;
-import org.springframework.security.web.authentication.WebAuthenticationDetailsSource;
 import org.springframework.web.filter.OncePerRequestFilter;
 
-import java.io.IOException;
+final class JwtAuthenticationFilter extends OncePerRequestFilter {
+    private final JwtUtilityClass jwt;
+    private final AuthSessions sessions;
 
-@Configuration
-public class JwtAuthenticationFilter extends OncePerRequestFilter {
-
-    @Autowired
-    private JwtUtilityClass jwtUtilityClass;
-
-    private final MyUserDetailService myUserDetailService;
-
-    public JwtAuthenticationFilter(MyUserDetailService myUserDetailService) {
-        this.myUserDetailService = myUserDetailService;
+    JwtAuthenticationFilter(JwtUtilityClass jwt, AuthSessions sessions) {
+        this.jwt = jwt;
+        this.sessions = sessions;
     }
 
     @Override
-    protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
+    protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
             throws ServletException, IOException {
-
-        String authHeader = request.getHeader("Authorization");
-
-        if (authHeader == null || !authHeader.startsWith("Bearer ")) {
-            filterChain.doFilter(request, response);
-            return;
+        var claims = jwt.validateAccessToken(SessionCookies.read(request, SessionCookies.ACCESS));
+        var principal = sessions.activePrincipal(claims);
+        if (principal != null) {
+            var context = SecurityContextHolder.createEmptyContext();
+            context.setAuthentication(UsernamePasswordAuthenticationToken.authenticated(
+                    principal, null, principal.getAuthorities()));
+            SecurityContextHolder.setContext(context);
         }
-
-        String jwt = authHeader.substring(7);
-
-        try {
-            String email = jwtUtilityClass.extractUsername(jwt); // treat as email now
-            if (email != null && SecurityContextHolder.getContext().getAuthentication() == null) {
-                UserDetails userDetails = myUserDetailService.loadUserByUsername(email); // already updated to use email
-                if (jwtUtilityClass.isTokenValid(jwt)) {
-                    UsernamePasswordAuthenticationToken authToken = new UsernamePasswordAuthenticationToken(
-                            userDetails, null, userDetails.getAuthorities());
-                    authToken.setDetails(new WebAuthenticationDetailsSource().buildDetails(request));
-                    SecurityContextHolder.getContext().setAuthentication(authToken);
-                }
-            }
-        } catch (Exception e) {
-            // Optionally log the exception
-        }
-
-        filterChain.doFilter(request, response);
+        chain.doFilter(request, response);
     }
 }

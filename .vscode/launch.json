@@ -1,0 +1,14 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "type": "java",
+      "name": "LawMIS (local)",
+      "request": "launch",
+      "mainClass": "com.mcit.LawMIS",
+      "cwd": "${workspaceFolder}",
+      "envFile": "${workspaceFolder}/.env.local",
+      "args": "--spring.profiles.active=local"
+    }
+  ]
+}

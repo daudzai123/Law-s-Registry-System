@@ -4,15 +4,18 @@ import com.mcit.dto.ResetPasswordOTPRequest;
 import com.mcit.dto.ResetPasswordRequest;
 import com.mcit.entity.ForgotPassword;
 import com.mcit.entity.User;
-import com.mcit.jwt.JwtUtilityClass;
+import com.mcit.security.AuthSessions;
+import com.mcit.security.SessionPrincipal;
+import org.springframework.transaction.annotation.Transactional;
 import com.mcit.repo.ForgotPasswordRepository;
 import com.mcit.repo.UserRepository;
 import jakarta.mail.MessagingException;
 import jakarta.mail.internet.MimeMessage;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.mail.MailException;
 import org.springframework.mail.javamail.JavaMailSender;
+import com.mcit.security.AuthAbuseGuard;
 import org.springframework.mail.javamail.MimeMessageHelper;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
@@ -37,15 +40,20 @@ public class ForgotPasswordService {
     private JavaMailSender javaMailSender;
 
     @Autowired
-    private JwtUtilityClass jwtUtilityClass;
+    private AuthAbuseGuard abuseGuard;
+
+    @Autowired
+    private AuthSessions sessions;
+
+    private static final String RECOVERY_RESPONSE = "If the account exists, a code will be sent.";
 
     // Generate and send OTP
-    public ResponseEntity<String> createOtpCode(ResetPasswordOTPRequest request) {
+    public ResponseEntity<String> createOtpCode(ResetPasswordOTPRequest request, long userId) {
         String email = request.email();
-        User user = userRepository.findByEmail(email).orElse(null);
+        User user = userRepository.findById(userId).filter(account -> email.equals(account.getEmail())).orElse(null);
 
         if (user == null) {
-            return new ResponseEntity<>("User not found with email: " + email, HttpStatus.NOT_FOUND);
+            return ResponseEntity.ok(RECOVERY_RESPONSE);
         }
 
         String otpCode = generateOtp();
@@ -61,54 +69,33 @@ public class ForgotPasswordService {
 
         sendOtpEmail(user.getEmail(), otpCode, user.getFirstname(), user.getLastname());
 
-        return new ResponseEntity<>("OTP has been sent to your email.", HttpStatus.OK);
+        return ResponseEntity.ok(RECOVERY_RESPONSE);
     }
 
-    // Validate OTP and reset password
-    public ResponseEntity<String> requestPasswordReset(String resetToken, ResetPasswordRequest request) {
-        String username = validateResetToken(resetToken);
-        if (username == null) {
-            return ResponseEntity.badRequest().body("Invalid or expired token");
-        }
-
-        if (!Objects.equals(request.newPassword(), request.confirmNewPassword())) {
+    @Transactional
+    public ResponseEntity<String> requestPasswordReset(String resetToken, ResetPasswordRequest request,
+            SessionPrincipal caller) {
+        if (request.newPassword() == null || !Objects.equals(request.newPassword(), request.confirmNewPassword())) {
             return ResponseEntity.badRequest().body("The New Password and Confirm New Password don't match");
         }
-
-        User user = userRepository.findByEmail(username).orElse(null);
-        if (user == null) {
-            return ResponseEntity.badRequest().body("User not found");
+        if (!sessions.consumeReset(caller, resetToken)) {
+            return ResponseEntity.badRequest().body("Invalid or expired token");
         }
-
+        User user = userRepository.findByIdForUpdate(caller.userId()).orElseThrow();
         user.setPassword(passwordEncoder.encode(request.newPassword()));
         userRepository.save(user);
-
-        return new ResponseEntity<>("Password has been reset successfully.", HttpStatus.OK);
+        sessions.revokeUser(caller.userId());
+        return ResponseEntity.ok("Password has been reset successfully.");
     }
 
-    // Validate OTP code
-    public ResponseEntity<String> validateOtpCode(ResetPasswordRequest request) {
-        ForgotPassword forgotPassword = forgotPasswordRepository.findByOtpCode(request.otpCode());
-
-        if (forgotPassword == null) {
-            return ResponseEntity.badRequest().body("Invalid OTP code");
-        }
-
-        if (Boolean.TRUE.equals(forgotPassword.getIsUsed())) {
-            return ResponseEntity.badRequest().body("This code has already been used");
-        }
-
-        if (!isOTPValid(forgotPassword)) {
-            return ResponseEntity.badRequest().body("OTP code expired");
-        }
-
-        forgotPassword.setIsUsed(true);
-        forgotPasswordRepository.save(forgotPassword);
-
-        String resetToken = generateResetToken(forgotPassword.getUser().getEmail());
-
-        // return ResponseEntity.ok().body("OTP code is valid, reset token: " + resetToken);
-        return ResponseEntity.ok().body(resetToken);
+    @Transactional
+    public String validateOtpCode(ResetPasswordRequest request, SessionPrincipal caller) {
+        if (request.otpCode() == null || userRepository.findByIdForUpdate(caller.userId()).isEmpty()) return null;
+        var otp = forgotPasswordRepository.findFirstByUserIdAndIsUsedFalseOrderByCreatedDateDescIdDesc(caller.userId());
+        if (otp == null || !isOTPValid(otp) || !request.otpCode().equals(otp.getOtpCode())) return null;
+        String reset = sessions.issueReset(caller);
+        if (reset != null) otp.setIsUsed(true);
+        return reset;
     }
 
     // === Utility Methods ===
@@ -159,8 +146,8 @@ public class ForgotPasswordService {
             helper.setText(body, true);
             javaMailSender.send(message);
 
-        } catch (MessagingException e) {
-            e.printStackTrace();
+        } catch (MessagingException | MailException e) {
+            abuseGuard.recoveryDeliveryFailed();
         }
     }
 
@@ -169,17 +156,5 @@ public class ForgotPasswordService {
                 forgotPassword.getOtpExpirationDate() != null &&
                 forgotPassword.getOtpExpirationDate().isAfter(LocalDateTime.now());
     }
-
-    private String generateResetToken(String email) {
-        return jwtUtilityClass.generateResetToken(email);
-    }
-
-    private String validateResetToken(String token) {
-        return jwtUtilityClass.validateResetToken(token);
-    }
-
-
-
-
 
 }

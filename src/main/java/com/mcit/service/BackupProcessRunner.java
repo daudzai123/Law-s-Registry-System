@@ -10,9 +10,13 @@ import java.util.concurrent.TimeUnit;
 @Component
 public class BackupProcessRunner {
     @Value("${spring.datasource.password}") private String password;
-    @Value("${backup.process-timeout-seconds:1800}") private long timeoutSeconds;
+    @Value("${backup.process-timeout-seconds:0}") private long timeoutSeconds;
 
     public void run(List<String> command) throws IOException, InterruptedException {
+        run(command, null);
+    }
+
+    public void run(List<String> command, Runnable reportProgress) throws IOException, InterruptedException {
         command = new java.util.ArrayList<>(command);
         command.set(0, resolveExecutable(command.get(0)));
         Path log = Files.createTempFile("lawmis-backup-", ".log");
@@ -27,7 +31,18 @@ public class BackupProcessRunner {
                 throw new IOException("Cannot start PostgreSQL tool: " + command.get(0)
                         + ". Install PostgreSQL client tools or configure PG_DUMP_PATH / PG_RESTORE_PATH.");
             }
-            if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
+            if (reportProgress != null) {
+                long started = System.nanoTime();
+                while (!process.waitFor(1, TimeUnit.SECONDS)) {
+                    if (timeoutSeconds > 0
+                            && System.nanoTime() - started >= TimeUnit.SECONDS.toNanos(timeoutSeconds)) {
+                        throw new IOException("PostgreSQL backup/restore timed out after " + timeoutSeconds + " seconds.");
+                    }
+                    reportProgress.run();
+                }
+            } else if (timeoutSeconds <= 0) {
+                process.waitFor();
+            } else if (!process.waitFor(timeoutSeconds, TimeUnit.SECONDS)) {
                 throw new IOException("PostgreSQL backup/restore timed out after " + timeoutSeconds + " seconds.");
             }
             if (process.exitValue() != 0) {

@@ -13,6 +13,8 @@ public class LawDTO {
     private Long sequenceNumber;
     private String collection;
     private String collection2;
+    private String collectionListEng;
+    private String collectionListDr;
     private String titleEng;
     private String titlePs;
     private String titleDr;
@@ -23,6 +25,7 @@ public class LawDTO {
     private String descriptionDr;
     private Long userId;
     private String publishDate;
+    private String publishDateCalendar;
     private String createDate;
     private String updateDate;
     private List<AttachmentDTO> attachments;

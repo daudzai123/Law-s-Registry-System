@@ -1,0 +1,23 @@
+# Phase 1 — restricted, read-only HTTP by server IP.
+server {
+    listen 80 default_server;
+    server_name _;
+    return 444;
+}
+
+server {
+    listen 80;
+    server_name <NEW_SERVER_IPV4>;
+    allow <ADMIN_CLIENT_IPV4_OR_CIDR>;
+    deny all;
+
+    if ($lawmis_http_read_only) { return 403; }
+
+    include /etc/nginx/snippets/lawmis-proxy.conf;
+    proxy_set_header Cookie "";
+    proxy_set_header Authorization "";
+    proxy_hide_header Set-Cookie;
+    add_header X-Robots-Tag "noindex, nofollow" always;
+
+    include /etc/nginx/snippets/lawmis-routes.conf;
+}

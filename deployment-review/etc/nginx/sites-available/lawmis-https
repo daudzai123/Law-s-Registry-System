@@ -1,0 +1,46 @@
+# Phase 2 — install certificates before enabling. Replace lawmis.example everywhere.
+server {
+    listen 80 default_server;
+    server_name _;
+    return 444;
+}
+
+server {
+    listen 80;
+    server_name lawmis.example;
+    location ^~ /.well-known/acme-challenge/ {
+        root /var/www/lawmis-acme;
+        default_type text/plain;
+        try_files $uri =404;
+    }
+    location / {
+        return 308 https://lawmis.example$request_uri;
+    }
+}
+
+server {
+    listen 443 ssl default_server;
+    ssl_reject_handshake on;
+    return 421;
+}
+
+server {
+    listen 443 ssl;
+    server_name lawmis.example;
+    if ($host != lawmis.example) { return 421; }
+
+    ssl_certificate /etc/letsencrypt/live/lawmis.example/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/lawmis.example/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+
+    # For restricted TLS testing, replace the domain above with the TLS test name
+    # and uncomment these lines. Keep LAWMIS_PUBLIC_ORIGIN blank.
+    # allow <ADMIN_CLIENT_IPV4_OR_CIDR>;
+    # deny all;
+    # add_header X-Robots-Tag "noindex, nofollow" always;
+
+    include /etc/nginx/snippets/lawmis-proxy.conf;
+    add_header Strict-Transport-Security "max-age=86400" always;
+
+    include /etc/nginx/snippets/lawmis-routes.conf;
+}

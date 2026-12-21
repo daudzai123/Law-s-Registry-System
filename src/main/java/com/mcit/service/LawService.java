@@ -43,12 +43,15 @@ public class LawService {
         Law law = new Law();
 
         law.setType(dto.getType());
+        law.setPublic(dto.isPublic());
 
         // Logic for MAJMOA_OF_LAW and AHKAM_AND_FRAMIN (No sequence number, use collection)
         if (dto.getType() == LawType.MAJMOA_OF_LAW || dto.getType() == LawType.AHKAM_AND_FRAMIN) {
             law.setSequenceNumber(null);
             law.setCollection(dto.getCollection());
             law.setCollection2(dto.getCollection2());
+            law.setCollectionListEng(dto.getCollectionListEng());
+            law.setCollectionListDr(dto.getCollectionListDr());
         }
         // Logic for EXISTING types (Keep sequence number)
         else {
@@ -65,12 +68,9 @@ public class LawService {
 
         String inputDate = dto.getPublishDate();
 
-        if (isAlreadyIslamicQamari(inputDate)) {
-            law.setPublishDate(inputDate);
-        } else {
-            String converted = dateConversionService.toHijriQamariAuto(inputDate);
-            law.setPublishDate(converted);
-        }
+        String calendarType = resolvePublishDateCalendar(inputDate, dto.getPublishDateCalendar());
+        law.setPublishDateCalendar(calendarType);
+        law.setPublishDate(dateConversionService.toHijriQamari(inputDate, calendarType));
 
         law.setUser(
                 userRepository.findById(dto.getUserId())
@@ -124,7 +124,7 @@ public Page<Law> searchLaws(LawSearchCriteriaDTO criteria, int page, int size, S
     // - If types specified: only those types
     // - If no types specified: ALL 6 types
     
-    Sort sortOrder = Sort.by(new Sort.Order(Sort.Direction.DESC, "createDate").nullsLast())
+    Sort sortOrder = Sort.by(Sort.Direction.DESC, "publishDate")
             .and(Sort.by(Sort.Direction.DESC, "id"));
     if (sort != null && sort.length >= 2 && !("id".equals(sort[0]) && "asc".equalsIgnoreCase(sort[1]))) {
         sortOrder = Sort.by(Sort.Direction.fromString(sort[1]), sort[0])
@@ -137,17 +137,54 @@ public Page<Law> searchLaws(LawSearchCriteriaDTO criteria, int page, int size, S
 
     // Search By Title
 public List<LawResponseDTO> searchByTitle(String title, LawType type) {
+    String normalizedQuery = normalizeTitleSearchText(title);
+    if (normalizedQuery.isBlank()) return List.of();
 
-    List<Law> laws = lawRepository.searchByTitle(title, type);
-
-    if (laws.isEmpty()) {
-        return List.of(); // better for public search
-    }
-
-    return laws.stream()
-            .map(this::mapToResponseDTOWithSize)
-            .toList();
+    List<Law> laws = lawRepository.searchByTitleCandidate(
+            normalizedQuery, type == null ? null : type.name());
+    return mapSearchResultsWithSize(laws);
 }
+private Comparator<Law> publishDateDescending() {
+    return Comparator.comparing(
+                    Law::getPublishDate,
+                    Comparator.nullsLast(Comparator.reverseOrder()))
+            .thenComparing(Law::getId, Comparator.nullsLast(Comparator.reverseOrder()));
+}
+
+private String normalizeTitleSearchText(String text) {
+    if (text == null) return "";
+    String normalized = text.trim()
+            .toLowerCase(java.util.Locale.ROOT)
+            // Pashto/Dari titles may use underscores or Arabic tatweel to stretch letters.
+            // Hamza carriers, standalone hamza, punctuation and zero-width joiners
+            // are optional for lookup, so remove them from both query and title.
+            .replaceAll("[_\\u0640\\u0621\\u200C\\u200D.]", "")
+            .replaceAll("[\\u064B-\\u065F\\u0670\\u06D6-\\u06ED]", "")
+            .replace('\u0623', '\u0627')
+            .replace('\u0625', '\u0627')
+            .replace('\u0622', '\u0627')
+            .replace('\u0671', '\u0627')
+            .replace('\u0649', '\u064A')
+            .replace('\u06CC', '\u064A')
+            .replace('\u06CD', '\u064A')
+            .replace('\u06D0', '\u064A')
+            .replace('\u0624', '\u0648')
+            .replace('\u06C0', '\u0647')
+            .replace('\u06D5', '\u0647')
+            .replace('\u06A9', '\u0643')
+            .replace('\u0626', '\u064A')
+            .replaceAll("\\u064A+", "\u064A")
+            .replaceAll("[\\s\\p{Z}]+", " ").trim();
+
+    StringBuilder digitsNormalized = new StringBuilder(normalized.length());
+    normalized.codePoints().forEach(codePoint -> {
+        if (codePoint >= 0x0660 && codePoint <= 0x0669) digitsNormalized.append((char) ('0' + codePoint - 0x0660));
+        else if (codePoint >= 0x06F0 && codePoint <= 0x06F9) digitsNormalized.append((char) ('0' + codePoint - 0x06F0));
+        else digitsNormalized.appendCodePoint(codePoint);
+    });
+    return digitsNormalized.toString();
+}
+
     // Find By Exact Title
     public List<LawResponseDTO> findByExactTitle(String title, LawType type) {
         List<Law> laws = lawRepository.findByExactTitleFlexible(title, type);
@@ -157,6 +194,7 @@ public List<LawResponseDTO> searchByTitle(String title, LawType type) {
         }
 
         return laws.stream()
+                .sorted(publishDateDescending())
                 .map(this::mapToResponseDTO)
                 .collect(Collectors.toList());
     }
@@ -201,6 +239,10 @@ public List<LawResponseDTO> searchByTitle(String title, LawType type) {
             existing.setDescriptionEng(updates.getDescriptionEng());
         if (updates.getCollection2() != null)
             existing.setCollection2(updates.getCollection2());
+        if (updates.getCollectionListEng() != null)
+            existing.setCollectionListEng(updates.getCollectionListEng());
+        if (updates.getCollectionListDr() != null)
+            existing.setCollectionListDr(updates.getCollectionListDr());
         if(updates.getCollection() != null)
             existing.setCollection(updates.getCollection());
 
@@ -215,12 +257,16 @@ public List<LawResponseDTO> searchByTitle(String title, LawType type) {
 
             String inputDate = updates.getPublishDate();
 
-            if (isAlreadyIslamicQamari(inputDate)) {
-                existing.setPublishDate(inputDate);
-            } else {
-                String hijriQamariDate = dateConversionService.toHijriQamariAuto(inputDate);
-                existing.setPublishDate(hijriQamariDate);
-            }
+            String calendarType = resolvePublishDateCalendar(
+                    inputDate,
+                    updates.getPublishDateCalendar() != null
+                            ? updates.getPublishDateCalendar()
+                            : existing.getPublishDateCalendar());
+            existing.setPublishDateCalendar(calendarType);
+            existing.setPublishDate(dateConversionService.toHijriQamari(inputDate, calendarType));
+        } else if (updates.getPublishDateCalendar() != null) {
+            existing.setPublishDateCalendar(resolvePublishDateCalendar(
+                    existing.getPublishDate(), updates.getPublishDateCalendar()));
         }
 
         if (updates.getUserId() != null) {
@@ -484,6 +530,8 @@ public LawDTO updateLawAttachments(Long lawId, List<AttachmentDTO> attachments) 
         dto.setSequenceNumber(law.getSequenceNumber());
         dto.setCollection(law.getCollection());
         dto.setCollection2(law.getCollection2());
+        dto.setCollectionListEng(law.getCollectionListEng());
+        dto.setCollectionListDr(law.getCollectionListDr());
         dto.setTitleEng(law.getTitleEng());
         dto.setTitlePs(law.getTitlePs());
         dto.setTitleDr(law.getTitleDr());
@@ -494,6 +542,7 @@ public LawDTO updateLawAttachments(Long lawId, List<AttachmentDTO> attachments) 
         dto.setDescriptionDr(law.getDescriptionDr());
         dto.setUserId(law.getUser().getId());
         dto.setPublishDate(law.getPublishDate());
+        dto.setPublishDateCalendar(law.getPublishDateCalendar());
         dto.setCreateDate(law.getCreateDate());
         dto.setUpdateDate(law.getUpdateDate());
         dto.setPublic(law.isPublic());
@@ -523,16 +572,23 @@ public LawDTO updateLawAttachments(Long lawId, List<AttachmentDTO> attachments) 
     }
 
     private LawResponseDTO mapToResponseDTO(Law law) {
+        return mapToResponseDTO(law, lawAttachmentRepository.findByLawId(law.getId()));
+    }
+
+    private LawResponseDTO mapToResponseDTO(Law law, List<LawAttachment> attachments) {
         LawResponseDTO dto = new LawResponseDTO();
         dto.setId(law.getId());
         dto.setType(law.getType());
         dto.setSequenceNumber(law.getSequenceNumber());
         dto.setCollection(law.getCollection());
         dto.setCollection2(law.getCollection2());
+        dto.setCollectionListEng(law.getCollectionListEng());
+        dto.setCollectionListDr(law.getCollectionListDr());
         dto.setTitleEng(law.getTitleEng());
         dto.setTitlePs(law.getTitlePs());
         dto.setTitleDr(law.getTitleDr());
         dto.setPublishDate(law.getPublishDate());
+        dto.setPublishDateCalendar(law.getPublishDateCalendar());
         dto.setStatus(law.getStatus());
         dto.setDescriptionEng(law.getDescriptionEng());
         dto.setDescriptionPs(law.getDescriptionPs());
@@ -545,7 +601,6 @@ public LawDTO updateLawAttachments(Long lawId, List<AttachmentDTO> attachments) 
             dto.setUserId(law.getUser().getId());
         
         // Map attachments from attachment table only
-        List<LawAttachment> attachments = lawAttachmentRepository.findByLawId(law.getId());
         List<AttachmentDTO> attachmentDTOs = attachments.stream()
                 .map(this::toAttachmentDTO)
                 .collect(Collectors.toList());
@@ -555,31 +610,37 @@ public LawDTO updateLawAttachments(Long lawId, List<AttachmentDTO> attachments) 
     }
 
     public LawResponseDTO mapToResponseDTOWithSize(Law law) {
-        LawResponseDTO dto = mapToResponseDTO(law);
-        
         List<LawAttachment> attachments = lawAttachmentRepository.findByLawId(law.getId());
-        
-        if (!attachments.isEmpty()) {
-            // Calculate total size of all attachments
-            long totalSize = 0;
-            for (LawAttachment attachment : attachments) {
-                Long size = getFileSizeInBytes(attachment.getFilePath());
-                if (size != null) totalSize += size;
-            }
-            
-            if (totalSize > 0) {
-                double sizeInMB = totalSize / (1024.0 * 1024.0);
-                dto.setAttachmentSize(String.format("%.2f MB", sizeInMB));
-            } else {
-                dto.setAttachmentSize(null);
-            }
-        } else {
-            dto.setAttachmentSize(null);
+        return mapToResponseDTOWithSize(law, attachments);
+    }
+
+    private LawResponseDTO mapToResponseDTOWithSize(Law law, List<LawAttachment> attachments) {
+        LawResponseDTO dto = mapToResponseDTO(law, attachments);
+        long totalSize = attachments.stream()
+                .mapToLong(attachment -> {
+                    Long storedSize = attachment.getFileSize();
+                    if (storedSize != null && storedSize > 0) return storedSize;
+                    Long fileSize = getFileSizeInBytes(attachment.getFilePath());
+                    return fileSize == null ? 0L : fileSize;
+                })
+                .sum();
+        if (totalSize > 0) {
+            dto.setAttachmentSize(String.format("%.2f MB", totalSize / (1024.0 * 1024.0)));
         }
-        
         return dto;
     }
 
+    private List<LawResponseDTO> mapSearchResultsWithSize(List<Law> laws) {
+        if (laws.isEmpty()) return List.of();
+        List<Long> lawIds = laws.stream().map(Law::getId).toList();
+        Map<Long, List<LawAttachment>> attachmentsByLaw = lawAttachmentRepository.findByLawIdIn(lawIds)
+                .stream()
+                .collect(Collectors.groupingBy(attachment -> attachment.getLaw().getId()));
+        return laws.stream()
+                .map(law -> mapToResponseDTOWithSize(
+                        law, attachmentsByLaw.getOrDefault(law.getId(), List.of())))
+                .toList();
+    }
     // Helper method to get file size in bytes
     private Long getFileSizeInBytes(String filePath) {
         if (filePath == null || filePath.isBlank()) {
@@ -607,6 +668,15 @@ public LawDTO updateLawAttachments(Long lawId, List<AttachmentDTO> attachments) 
         return date.matches("144\\d-\\d{2}-\\d{2}");
     }
 
+    private String resolvePublishDateCalendar(String date, String requestedCalendar) {
+        if (requestedCalendar != null &&
+                Set.of("gregorian", "shamsi", "hijri").contains(requestedCalendar.toLowerCase(Locale.ROOT))) {
+            return requestedCalendar.toLowerCase(Locale.ROOT);
+        }
+        if (isAlreadyIslamicQamari(date)) return "hijri";
+        return dateConversionService.detectCalendarType(date);
+    }
+
   
 
 // Toggle visibility
@@ -632,32 +702,29 @@ public LawDTO toggleVisibility(Long id, boolean isPublic) {
 }
 
 // Get public laws with pagination
-public Page<LawResponseDTO> getPublicLaws(Pageable pageable, LawType type) {
-    Page<Law> laws;
-    
-    if (type != null) {
-        laws = lawRepository.findAllPublicByType(type, pageable);
-    } else {
-        laws = lawRepository.findAllPublic(pageable);
-    }
-    
+public Page<LawResponseDTO> getPublicLaws(Pageable pageable, LawType type, Status status) {
+    Page<Law> laws = lawRepository.findAllPublicByTypeAndStatus(type, status, pageable);
     return laws.map(this::mapToResponseDTOWithSize);
 }
 
 // Search public laws by title
-public List<LawResponseDTO> searchPublicByTitle(String title, LawType type) {
-    List<Law> laws = lawRepository.searchPublicByTitle(title, type);
-    return laws.stream()
-        .map(this::mapToResponseDTOWithSize)
-        .collect(Collectors.toList());
+public List<LawResponseDTO> searchPublicByTitle(String title, LawType type, Status status) {
+    String normalizedQuery = normalizeTitleSearchText(title);
+    if (normalizedQuery.isBlank()) return List.of();
+
+    List<Law> laws = lawRepository.searchPublicByTitleCandidate(
+            normalizedQuery,
+            type == null ? null : type.name(),
+            status == null ? null : status.name());
+    return mapSearchResultsWithSize(laws);
 }
-
 // Search public laws by sequence number
-public List<LawResponseDTO> searchPublicBySequenceNumber(Long sequenceNumber, LawType type) {
+public List<LawResponseDTO> searchPublicBySequenceNumber(Long sequenceNumber, LawType type, Status status) {
 
-    List<Law> laws = lawRepository.searchPublicBySequenceNumber(sequenceNumber, type);
+    List<Law> laws = lawRepository.searchPublicBySequenceNumber(sequenceNumber, type, status);
 
     return laws.stream()
+        .sorted(publishDateDescending())
         .map(this::mapToResponseDTOWithSize)
         .collect(Collectors.toList());
 }

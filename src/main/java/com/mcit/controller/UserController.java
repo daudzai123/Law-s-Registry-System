@@ -1,5 +1,12 @@
 package com.mcit.controller;
 
+import com.mcit.security.AuthAbuseGuard;
+import com.mcit.security.AuthSessions;
+import com.mcit.security.SessionCookies;
+import com.mcit.security.SessionPrincipal;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.transaction.annotation.Transactional;
 import com.mcit.dto.*;
 import com.mcit.entity.User;
 import com.mcit.enums.Role;
@@ -12,19 +19,22 @@ import com.mcit.service.ForgotPasswordService;
 import com.mcit.service.MyUserDetailService;
 import jakarta.validation.Valid;
 import org.springframework.data.domain.Page;
-import org.springframework.data.util.ReflectionUtils;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
-import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.web.bind.annotation.*;
 
-import java.lang.reflect.Field;
 import java.util.*;
 import java.util.stream.Collectors;
 
 @RestController
 @RequestMapping("/api/users")
 public class UserController {
+    @org.springframework.beans.factory.annotation.Autowired
+    private AuthAbuseGuard abuseGuard;
+    @org.springframework.beans.factory.annotation.Autowired
+    private AuthSessions sessions;
+    @org.springframework.beans.factory.annotation.Autowired
+    private SessionCookies cookies;
 
     private final UserRepository userRepository;
     private final MyUserDetailService myUserDetailService;
@@ -40,59 +50,41 @@ public class UserController {
         this.activityLogService = activityLogService;
     }
 
+    @Transactional
     @PatchMapping("/{id}")
-    public ResponseEntity<?> updateUser(
+    public ResponseEntity<UserDetailsResponse> updateUser(
             @PathVariable Long id,
-            @RequestBody Map<String, Object> updates,
-            @AuthenticationPrincipal UserDetails userDetails
+            @Valid @RequestBody UpdateUserRequest updates,
+            @AuthenticationPrincipal SessionPrincipal caller
     ) {
-        User user = userRepository.findById(id)
-                .orElseThrow(() -> new ResourceNotFoundException(
-                        "User not found with id: " + id));
+        User user = userRepository.findByIdForUpdate(id)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + id));
 
-        updates.forEach((field, value) -> {
-            Field userField = org.springframework.util.ReflectionUtils.findField(User.class, field);
-            if (userField != null) {
-                userField.setAccessible(true);
-
-                if (field.equalsIgnoreCase("id")) {
-                    throw new IllegalArgumentException("Updating ID is not allowed");
-                }
-                if (field.equalsIgnoreCase("password")) {
-                    throw new IllegalArgumentException("Use change password endpoint");
-                }
-
-                if (field.equalsIgnoreCase("username") || field.equalsIgnoreCase("email")) {
-                    value = value.toString().toLowerCase();
-                }
-
-                if (field.equalsIgnoreCase("role") && value instanceof String) {
-                    value = Role.valueOf(value.toString().toUpperCase());
-                }
-
-                ReflectionUtils.setField(userField, user, value);
-            }
-        });
+        boolean roleChanged = updates.role() != null && updates.role() != user.getRole();
+        if (updates.firstname() != null) user.setFirstname(updates.firstname());
+        if (updates.lastname() != null) user.setLastname(updates.lastname());
+        if (updates.fathername() != null) user.setFathername(updates.fathername());
+        if (updates.nid() != null) user.setNid(updates.nid());
+        if (updates.phone() != null) user.setPhone(updates.phone());
+        if (updates.position() != null) user.setPosition(updates.position());
+        if (updates.username() != null) user.setUsername(updates.username().toLowerCase(Locale.ROOT));
+        if (updates.email() != null) user.setEmail(updates.email().toLowerCase(Locale.ROOT));
+        if (updates.role() != null) user.setRole(updates.role());
+        if (updates.isActive() != null) user.setIsActive(updates.isActive());
 
         User updatedUser = userRepository.save(user);
+        if (roleChanged || !Boolean.TRUE.equals(updatedUser.getIsActive())) {
+            sessions.revokeUser(id);
+        }
 
-        // ✅ ACTIVITY LOG
-        activityLogService.logActivity(
-                "User",
-                updatedUser.getId(),
-                "UPDATE",
-                "User updated: " + updatedUser.getUsername(),
-                userDetails.getUsername()
-        );
-
-        return ResponseEntity.ok(updatedUser);
+        activityLogService.logActivity("User", updatedUser.getId(), "UPDATE",
+                "User updated: " + updatedUser.getUsername(), caller.getUsername());
+        return ResponseEntity.ok(UserDetailsResponse.from(updatedUser));
     }
 
-
-    //get specific user
     @GetMapping("/{id}")
-    public Optional<User> getUserById(@PathVariable Long id) {
-        return userRepository.findById(id);
+    public ResponseEntity<UserDetailsResponse> getUserById(@PathVariable Long id) {
+        return ResponseEntity.of(userRepository.findById(id).map(UserDetailsResponse::from));
     }
 
     // Pagination and Search endpoints
@@ -100,9 +92,11 @@ public class UserController {
     public ResponseEntity<PaginatedResponseDTO<UserResponseDTO>> getUsersPaginated(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size,
-            @RequestParam(defaultValue = "id,asc") String[] sort
+            @RequestParam(defaultValue = "id,asc") String[] sort,
+            @RequestParam(required = false) String username,
+            @RequestParam(required = false) Role role
     ) {
-        Page<User> result = myUserDetailService.getUsersPaginated(page, size, sort);
+        Page<User> result = myUserDetailService.getUsersPaginated(page, size, sort, username, role);
 
         List<UserResponseDTO> users = result.getContent()
                 .stream()
@@ -141,32 +135,32 @@ public class UserController {
     }
 
     @GetMapping("/sorted")
-    public Page<User> getUsersSorted(
+    public Page<UserDetailsResponse> getUsersSorted(
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "5") int size,
             @RequestParam(defaultValue = "id") String sortBy) {
-        return myUserDetailService.getUsersSorted(page, size, sortBy);
+        return myUserDetailService.getUsersSorted(page, size, sortBy).map(UserDetailsResponse::from);
     }
 
     @GetMapping("/search")
-    public List<User> searchUsers(@RequestParam String username) {
-        return Collections.singletonList(myUserDetailService.findByUsername(username));
+    public List<UserDetailsResponse> searchUsers(@RequestParam String username) {
+        return Collections.singletonList(UserDetailsResponse.from(myUserDetailService.findByUsername(username)));
     }
 
     @GetMapping("/search-paginated")
-    public Page<User> searchUsersPaginated(
+    public Page<UserDetailsResponse> searchUsersPaginated(
             @RequestParam String username,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "5") int size,
             @RequestParam(defaultValue = "id") String sortBy) {
-        return myUserDetailService.searchUsersPaginated(username, page, size, sortBy);
+        return myUserDetailService.searchUsersPaginated(username, page, size, sortBy).map(UserDetailsResponse::from);
     }
 
 
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> deleteUser(
             @PathVariable Long id,
-            @AuthenticationPrincipal UserDetails userDetails
+            @AuthenticationPrincipal SessionPrincipal caller
     ) {
         User user = userRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException(
@@ -185,7 +179,7 @@ public class UserController {
                 user.getId(),
                 "DELETE",
                 "User deleted: " + user.getUsername(),
-                userDetails.getUsername()
+                caller.getUsername()
         );
 
         return ResponseEntity.noContent().build();
@@ -201,37 +195,42 @@ public class UserController {
         return ResponseEntity.ok(roles);
     }
 
-    // validate otp endpoint
     @PostMapping("/validate-otp-code")
-    public ResponseEntity<String> validateOtpCode(@Valid @RequestBody ResetPasswordRequest request) {
-        return forgotPasswordService.validateOtpCode(request);
+    public ResponseEntity<String> validateOtpCode(@Valid @RequestBody ResetPasswordRequest request,
+            @AuthenticationPrincipal SessionPrincipal caller, HttpServletResponse response) {
+        abuseGuard.checkRecoveryAccount(AuthAbuseGuard.Operation.OTP, "account:" + caller.userId());
+        String token = forgotPasswordService.validateOtpCode(request, caller);
+        if (token == null) return ResponseEntity.badRequest().body("Invalid OTP code");
+        cookies.writeReset(response, token);
+        return ResponseEntity.ok("OTP validated.");
     }
 
-    // reset password end point
     @PostMapping("/reset-password")
-    public ResponseEntity<String> requestPasswordReset(
-            @RequestHeader("Authorization") String resetToken, // Get token from header
-            @Valid @RequestBody ResetPasswordRequest request) {
-
-        return forgotPasswordService.requestPasswordReset(resetToken, request);
+    public ResponseEntity<String> requestPasswordReset(@Valid @RequestBody ResetPasswordRequest request,
+            @AuthenticationPrincipal SessionPrincipal caller, HttpServletRequest servletRequest,
+            HttpServletResponse response) {
+        abuseGuard.checkRecoveryAccount(AuthAbuseGuard.Operation.RESET_COMPLETE, "account:" + caller.userId());
+        var result = forgotPasswordService.requestPasswordReset(cookies.readReset(servletRequest), request, caller);
+        if (result.getStatusCode().is2xxSuccessful()) cookies.clear(response);
+        return result;
     }
 
-    // Forgot Password Endpoint
     @PostMapping("/forgot-password")
-    public ResponseEntity<String> createAndSendOtpCodeToEmail(
-            @Valid @RequestBody ResetPasswordOTPRequest request) {
-        ResponseEntity<String> result = forgotPasswordService.createOtpCode(request);
-
-        // Simply return the result directly since result already contains status and body
-        return result;
+    public ResponseEntity<String> createAndSendOtpCodeToEmail(@Valid @RequestBody ResetPasswordOTPRequest request,
+            @AuthenticationPrincipal SessionPrincipal caller) {
+        abuseGuard.checkRecoveryAccount(AuthAbuseGuard.Operation.RESET_REQUEST, "account:" + caller.userId());
+        abuseGuard.checkRecoveryAccount(AuthAbuseGuard.Operation.RESET_REQUEST,
+                "target:" + abuseGuard.submittedKey(request.email()));
+        return forgotPasswordService.createOtpCode(request, caller.userId());
     }
 
     @PutMapping("/change-password")
     public ResponseEntity<String> changePassword(
             @RequestBody ChangePasswordRequest request,
-            @AuthenticationPrincipal UserDetails userDetails
+            @AuthenticationPrincipal SessionPrincipal userDetails, HttpServletResponse response
     ) {
-        myUserDetailService.changePassword(userDetails.getUsername(), request);
+        myUserDetailService.changePassword(userDetails.userId(), request);
+        cookies.clear(response);
 
         activityLogService.logActivity(
                 "User",

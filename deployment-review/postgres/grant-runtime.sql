@@ -1,0 +1,19 @@
+\set ON_ERROR_STOP on
+\connect lawmis
+REVOKE ALL ON DATABASE lawmis FROM PUBLIC;
+GRANT CONNECT ON DATABASE lawmis TO lawmis_app;
+
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
+REVOKE ALL ON SCHEMA lawmis_auth FROM PUBLIC;
+REVOKE CREATE ON SCHEMA public, lawmis_auth FROM lawmis_app;
+GRANT USAGE ON SCHEMA public, lawmis_auth TO lawmis_app;
+
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO lawmis_app;
+GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO lawmis_app;
+GRANT SELECT, INSERT, UPDATE, DELETE
+  ON lawmis_auth.session, lawmis_auth.refresh, lawmis_auth.reset TO lawmis_app;
+
+ALTER DEFAULT PRIVILEGES FOR ROLE lawmis_owner IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO lawmis_app;
+ALTER DEFAULT PRIVILEGES FOR ROLE lawmis_owner IN SCHEMA public
+  GRANT USAGE, SELECT ON SEQUENCES TO lawmis_app;

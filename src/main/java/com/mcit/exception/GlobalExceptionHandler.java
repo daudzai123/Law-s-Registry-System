@@ -6,9 +6,11 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.validation.FieldError;
+import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
 import java.util.HashMap;
 import java.util.Map;
@@ -16,6 +18,27 @@ import java.util.Set;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    @ExceptionHandler(com.mcit.security.AuthAbuseGuard.Throttled.class)
+    public ResponseEntity<Map<String, String>> authenticationThrottled(
+            com.mcit.security.AuthAbuseGuard.Throttled exception) {
+        return ResponseEntity.status(429)
+                .header("Retry-After", Long.toString(exception.retryAfter()))
+                .header("Cache-Control", "no-store")
+                .body(Map.of("error", "Too many attempts. Try again later."));
+    }
+
+
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<Map<String, String>> uploadTooLarge(MaxUploadSizeExceededException exception) {
+        return ResponseEntity.status(HttpStatus.PAYLOAD_TOO_LARGE)
+                .body(Map.of("error", "Upload exceeds the permitted file or request size."));
+    }
+
+    @ExceptionHandler(HttpRequestMethodNotSupportedException.class)
+    public ResponseEntity<Void> methodNotAllowed(HttpRequestMethodNotSupportedException exception) {
+        return ResponseEntity.status(exception.getStatusCode()).headers(exception.getHeaders()).build();
+    }
 
     // Utility method to get root cause message
     private String getRootCauseMessage(Throwable e) {

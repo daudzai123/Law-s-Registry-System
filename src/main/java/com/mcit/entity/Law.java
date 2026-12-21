@@ -26,11 +26,17 @@ public class Law {
     @Column(name = "sequence_number")
     private Long sequenceNumber;
 
-    @Column(name = "collection")
+    @Column(name = "collection", columnDefinition = "text")
     private String collection;
 
     @Column(name = "collection2")
     private String collection2;
+
+    @Column(name = "collection_list_eng", columnDefinition = "text")
+    private String collectionListEng;
+
+    @Column(name = "collection_list_dr", columnDefinition = "text")
+    private String collectionListDr;
 
 
     private String titleEng;
@@ -39,6 +45,9 @@ public class Law {
 
     @Column(name = "publish_date")
     private String publishDate;
+
+    @Column(name = "publish_date_calendar")
+    private String publishDateCalendar;
 
     @Enumerated(EnumType.STRING)
     private Status status;

@@ -9,6 +9,6 @@ import java.util.Optional;
 public interface ForgotPasswordRepository extends JpaRepository<ForgotPassword, Long> {
 
     Optional<ForgotPassword> findFirstByUserAndIsUsedOrderByCreatedDateDesc(User user, Boolean isUsed);
-    ForgotPassword findByOtpCode(String otpCode);
+    ForgotPassword findFirstByUserIdAndIsUsedFalseOrderByCreatedDateDescIdDesc(long userId);
 
 }

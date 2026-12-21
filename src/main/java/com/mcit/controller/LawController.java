@@ -472,12 +472,16 @@ if (lawDTO.getType() != LawType.AHKAM_AND_FRAMIN &&
             LawSearchCriteriaDTO criteria,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size,
-            @RequestParam(defaultValue = "createDate,desc") String[] sort,
-            @RequestParam(required = false) List<LawType> type // Add this to accept multiple type params
+            @RequestParam(defaultValue = "publishDate,desc") String[] sort,
+            @RequestParam(required = false) List<LawType> type, // Add this to accept multiple type params
+            @RequestParam(required = false) Status status
     ) {
         // If multiple types are provided in query string, set them in criteria
         if (type != null && !type.isEmpty()) {
             criteria.setTypes(type);
+        }
+        if (status != null) {
+            criteria.setStatus(status);
         }
 
         Page<Law> result = lawService.searchLaws(criteria, page, size, sort);
@@ -614,17 +618,38 @@ public HijriDefaultResponse getDefaults() {
 }
 
     // File Helper
+    private boolean canAccessStaffAttachments() {
+        var authentication = SecurityContextHolder.getContext().getAuthentication();
+        return authentication != null && authentication.getAuthorities().stream()
+                .anyMatch(authority -> "ROLE_ADMIN".equals(authority.getAuthority())
+                        || "ROLE_LAW_MANAGER".equals(authority.getAuthority()));
+    }
+
+    private ResponseEntity<Resource> redirectToPublicFile(Long id, String language, Long attachmentId, boolean preview) {
+        var url = org.springframework.web.util.UriComponentsBuilder
+                .fromPath("/api/laws/public/documents/{id}/file")
+                .queryParam("preview", preview)
+                .queryParamIfPresent("language", java.util.Optional.ofNullable(language))
+                .queryParamIfPresent("attachmentId", java.util.Optional.ofNullable(attachmentId));
+        return ResponseEntity.status(307)
+                .cacheControl(org.springframework.http.CacheControl.noStore())
+                .location(url.buildAndExpand(id).encode().toUri()).build();
+    }
+
     @GetMapping("/download_attachment/{id}")
     public ResponseEntity<Resource> downloadAttachment(
             @PathVariable Long id,
             @RequestParam(required = false) String language,
             @RequestParam(required = false) Long attachmentId) {
 
+        if (!canAccessStaffAttachments()) {
+            return redirectToPublicFile(id, language, attachmentId, false);
+        }
         Resource resource;
 
         if (attachmentId != null) {
             // Download by attachment ID
-            resource = fileStorageService.loadLawAttachmentByAttachmentId(attachmentId);
+            resource = fileStorageService.loadLawAttachmentForLaw(id, attachmentId);
         } else {
             // Download by law ID and language
             resource = fileStorageService.loadLawAttachmentById(id, language);
@@ -644,11 +669,14 @@ public HijriDefaultResponse getDefaults() {
             @RequestParam(required = false) String language,
             @RequestParam(required = false) Long attachmentId) {
 
+        if (!canAccessStaffAttachments()) {
+            return redirectToPublicFile(id, language, attachmentId, true);
+        }
         Resource resource;
 
         if (attachmentId != null) {
             // View by attachment ID
-            resource = fileStorageService.loadLawAttachmentByAttachmentId(attachmentId);
+            resource = fileStorageService.loadLawAttachmentForLaw(id, attachmentId);
         } else {
             // View by law ID and language
             resource = fileStorageService.loadLawAttachmentById(id, language);
@@ -684,15 +712,16 @@ public HijriDefaultResponse getDefaults() {
 public ResponseEntity<PaginatedResponseDTO<LawResponseDTO>> getPublicLaws(
         @RequestParam(defaultValue = "0") int page,
         @RequestParam(defaultValue = "10") int size,
-        @RequestParam(defaultValue = "createDate,desc") String[] sort,
-        @RequestParam(required = false) LawType type) {
+        @RequestParam(defaultValue = "publishDate,desc") String[] sort,
+        @RequestParam(required = false) LawType type,
+        @RequestParam(required = false) Status status) {
     
     // Match your existing pattern
-    Sort sortOrder = Sort.by(new Sort.Order(Sort.Direction.fromString(sort[1]), sort[0]).nullsLast())
+    Sort sortOrder = Sort.by(new Sort.Order(Sort.Direction.fromString(sort[1]), sort[0]))
             .and(Sort.by(Sort.Direction.DESC, "id"));
     Pageable pageable = PageRequest.of(page, size, sortOrder);
     
-    Page<LawResponseDTO> result = lawService.getPublicLaws(pageable, type);
+    Page<LawResponseDTO> result = lawService.getPublicLaws(pageable, type, status);
     
     return ResponseEntity.ok(
         new PaginatedResponseDTO<>(
@@ -709,9 +738,10 @@ public ResponseEntity<PaginatedResponseDTO<LawResponseDTO>> getPublicLaws(
 @GetMapping("/public/search/byTitle")
 public ResponseEntity<List<LawResponseDTO>> searchPublicByTitle(
         @RequestParam String title,
-        @RequestParam(required = false) LawType type) {
+        @RequestParam(required = false) LawType type,
+        @RequestParam(required = false) Status status) {
     
-    List<LawResponseDTO> results = lawService.searchPublicByTitle(title, type);
+    List<LawResponseDTO> results = lawService.searchPublicByTitle(title, type, status);
     return ResponseEntity.ok(results);
 }
 
@@ -719,9 +749,10 @@ public ResponseEntity<List<LawResponseDTO>> searchPublicByTitle(
 @GetMapping("/public/search/by-sequence-number/{sequenceNumber}")
 public ResponseEntity<List<LawResponseDTO>> searchPublicBySequenceNumber(
         @PathVariable Long sequenceNumber,
-        @RequestParam(required = false) LawType type) {
+        @RequestParam(required = false) LawType type,
+        @RequestParam(required = false) Status status) {
     
-    List<LawResponseDTO> results = lawService.searchPublicBySequenceNumber(sequenceNumber, type);
+    List<LawResponseDTO> results = lawService.searchPublicBySequenceNumber(sequenceNumber, type, status);
     return ResponseEntity.ok(results);
 }
 

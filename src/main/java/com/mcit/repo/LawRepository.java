@@ -34,21 +34,87 @@ public interface LawRepository extends JpaRepository<Law, Long>, JpaSpecificatio
 List<Law> searchByTitle(@Param("title") String title,
                         @Param("type") LawType type);
 
-@Query("""
-    SELECT l FROM Law l
-    WHERE (l.titleEng = :title OR l.titlePs = :title OR l.titleDr = :title)
-    AND (:type IS NULL OR l.type = :type)
-""")
-List<Law> findByExactTitleFlexible(
-    @Param("title") String title,
-    @Param("type") LawType type
-);
+    @Query(value = """
+        WITH search_words AS MATERIALIZED (
+            SELECT DISTINCT word
+            FROM regexp_split_to_table(:title, '[[:space:]]+') AS term(word)
+            WHERE word <> ''
+        ), candidates AS MATERIALIZED (
+            SELECT l.id, ARRAY[
+                REGEXP_REPLACE(TRANSLATE(TRANSLATE(LOWER(COALESCE(l.title_eng, '')), 'أإآٱىیۍېؤۀەک٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹ئ', 'ااااييييوههك01234567890123456789ي'), '_ـءًٌٍَُِّْٰٕٖٜٟٓٔٗ٘ٙٚٛٝٞۖۗۘۙۚۛۜ۝۞ۣ۟۠ۡۢۤۥۦۧۨ۩۪ۭ۫۬.‌‍', ''), 'ي+', 'ي', 'g'),
+                REGEXP_REPLACE(TRANSLATE(TRANSLATE(LOWER(COALESCE(l.title_ps, '')), 'أإآٱىیۍېؤۀەک٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹ئ', 'ااااييييوههك01234567890123456789ي'), '_ـءًٌٍَُِّْٰٕٖٜٟٓٔٗ٘ٙٚٛٝٞۖۗۘۙۚۛۜ۝۞ۣ۟۠ۡۢۤۥۦۧۨ۩۪ۭ۫۬.‌‍', ''), 'ي+', 'ي', 'g'),
+                REGEXP_REPLACE(TRANSLATE(TRANSLATE(LOWER(COALESCE(l.title_dr, '')), 'أإآٱىیۍېؤۀەک٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹ئ', 'ااااييييوههك01234567890123456789ي'), '_ـءًٌٍَُِّْٰٕٖٜٟٓٔٗ٘ٙٚٛٝٞۖۗۘۙۚۛۜ۝۞ۣ۟۠ۡۢۤۥۦۧۨ۩۪ۭ۫۬.‌‍', ''), 'ي+', 'ي', 'g')
+            ] AS titles
+            FROM laws l
+            WHERE (:type IS NULL OR l.type = :type)
+        )
+        SELECT l.*
+        FROM laws l
+        JOIN candidates c ON c.id = l.id
+        WHERE EXISTS (
+            SELECT 1 FROM unnest(c.titles) AS heading(value)
+            WHERE NOT EXISTS (
+                SELECT 1 FROM search_words sw
+                WHERE POSITION(sw.word IN heading.value) = 0
+            )
+        )
+        ORDER BY l.publish_date DESC NULLS LAST, l.id DESC
+        """, nativeQuery = true)
+    List<Law> searchByTitleCandidate(@Param("title") String title,
+                                     @Param("type") String type);
 
+    @Query(value = """
+        WITH search_words AS MATERIALIZED (
+            SELECT DISTINCT word
+            FROM regexp_split_to_table(:title, '[[:space:]]+') AS term(word)
+            WHERE word <> ''
+        ), candidates AS MATERIALIZED (
+            SELECT l.id, ARRAY[
+                REGEXP_REPLACE(TRANSLATE(TRANSLATE(LOWER(COALESCE(l.title_eng, '')), 'أإآٱىیۍېؤۀەک٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹ئ', 'ااااييييوههك01234567890123456789ي'), '_ـءًٌٍَُِّْٰٕٖٜٟٓٔٗ٘ٙٚٛٝٞۖۗۘۙۚۛۜ۝۞ۣ۟۠ۡۢۤۥۦۧۨ۩۪ۭ۫۬.‌‍', ''), 'ي+', 'ي', 'g'),
+                REGEXP_REPLACE(TRANSLATE(TRANSLATE(LOWER(COALESCE(l.title_ps, '')), 'أإآٱىیۍېؤۀەک٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹ئ', 'ااااييييوههك01234567890123456789ي'), '_ـءًٌٍَُِّْٰٕٖٜٟٓٔٗ٘ٙٚٛٝٞۖۗۘۙۚۛۜ۝۞ۣ۟۠ۡۢۤۥۦۧۨ۩۪ۭ۫۬.‌‍', ''), 'ي+', 'ي', 'g'),
+                REGEXP_REPLACE(TRANSLATE(TRANSLATE(LOWER(COALESCE(l.title_dr, '')), 'أإآٱىیۍېؤۀەک٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹ئ', 'ااااييييوههك01234567890123456789ي'), '_ـءًٌٍَُِّْٰٕٖٜٟٓٔٗ٘ٙٚٛٝٞۖۗۘۙۚۛۜ۝۞ۣ۟۠ۡۢۤۥۦۧۨ۩۪ۭ۫۬.‌‍', ''), 'ي+', 'ي', 'g')
+            ] AS titles
+            FROM laws l
+            WHERE l.is_public = true
+          AND (:type IS NULL OR l.type = :type)
+          AND (:status IS NULL OR l.status = :status)
+        )
+        SELECT l.*
+        FROM laws l
+        JOIN candidates c ON c.id = l.id
+        WHERE EXISTS (
+            SELECT 1 FROM unnest(c.titles) AS heading(value)
+            WHERE NOT EXISTS (
+                SELECT 1 FROM search_words sw
+                WHERE POSITION(sw.word IN heading.value) = 0
+            )
+        )
+        ORDER BY l.publish_date DESC NULLS LAST, l.id DESC
+        """, nativeQuery = true)
+    List<Law> searchPublicByTitleCandidate(@Param("title") String title,
+                                           @Param("type") String type,
+                                           @Param("status") String status);
 
- // these new methods for public access@Query("SELECT l FROM Law l WHERE l.isPublic = true")
+    @Query("""
+        SELECT l FROM Law l
+        WHERE (l.titleEng = :title OR l.titlePs = :title OR l.titleDr = :title)
+          AND (:type IS NULL OR l.type = :type)
+        """)
+    List<Law> findByExactTitleFlexible(@Param("title") String title,
+                                       @Param("type") LawType type);
 
-  @Query("SELECT l FROM Law l WHERE l.isPublic = true")
+    @Query("SELECT l FROM Law l WHERE l.isPublic = true")
     Page<Law> findAllPublic(Pageable pageable);
+
+    @Query("""
+        SELECT l FROM Law l
+        WHERE l.isPublic = true
+          AND (:type IS NULL OR l.type = :type)
+          AND (:status IS NULL OR l.status = :status)
+        """)
+    Page<Law> findAllPublicByTypeAndStatus(@Param("type") LawType type,
+                                           @Param("status") com.mcit.enums.Status status,
+                                           Pageable pageable);
     
     // ✅ CORRECT - Using Spring's Pageable
     @Query("SELECT l FROM Law l WHERE l.isPublic = true AND l.type = :type")
@@ -75,10 +141,12 @@ List<Law> findByExactTitleFlexible(
 SELECT l FROM Law l
 WHERE l.sequenceNumber = :sequenceNumber
 AND (:type IS NULL OR l.type = :type)
+AND (:status IS NULL OR l.status = :status)
 """)
 List<Law> searchPublicBySequenceNumber(
     @Param("sequenceNumber") Long sequenceNumber,
-    @Param("type") LawType type
+    @Param("type") LawType type,
+    @Param("status") com.mcit.enums.Status status
 );
     /* ===============================
        Reporting / Statistics

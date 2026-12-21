@@ -212,11 +212,21 @@ public class FileStorageService {
     public Resource loadLawAttachmentByAttachmentId(Long attachmentId) {
         LawAttachment attachment = lawAttachmentRepository.findById(attachmentId)
                 .orElseThrow(() -> new ResourceNotFoundException("Attachment not found with id: " + attachmentId));
+        return loadAttachmentFile(attachment);
+    }
+
+    public Resource loadLawAttachmentForLaw(Long lawId, Long attachmentId) {
+        LawAttachment attachment = lawAttachmentRepository.findByIdAndLawId(attachmentId, lawId)
+                .orElseThrow(() -> new ResourceNotFoundException("Attachment not found for this law"));
+        return loadAttachmentFile(attachment);
+    }
+
+    private Resource loadAttachmentFile(LawAttachment attachment) {
 
         String attachmentPath = attachment.getFilePath();
 
         if (attachmentPath == null || attachmentPath.isBlank()) {
-            throw new ResourceNotFoundException("No file path found for attachment id: " + attachmentId);
+            throw new ResourceNotFoundException("No file path found for attachment id: " + attachment.getId());
         }
 
         try {
@@ -337,23 +347,38 @@ public class FileStorageService {
         return lawAttachmentRepository.count();
     }
 
-    /** Validate restored database paths against a staged attachment root before activation. */
-    public void validateLawAttachmentFiles(Path stagedAttachmentRoot, long expectedRecordCount) {
+    /** Check references without treating an already missing file as database corruption. */
+    public List<String> findMissingLawAttachmentFiles(Path stagedAttachmentRoot, long expectedRecordCount) {
         List<LawAttachment> records = lawAttachmentRepository.findAll();
         if (records.size() != expectedRecordCount) {
             throw new FileStorageException("Restored attachment record count does not match the backup manifest.");
         }
         Path root = stagedAttachmentRoot.toAbsolutePath().normalize();
+        java.util.Set<String> missing = new java.util.LinkedHashSet<>();
         for (LawAttachment attachment : records) {
             String storedPath = attachment.getFilePath();
             if (storedPath == null || storedPath.isBlank()) {
-                throw new FileStorageException("Restored attachment record has an empty file path.");
+                missing.add("Attachment record " + attachment.getId() + " has an empty file path");
+                continue;
             }
             String relative = storedPath.replace('\\', '/');
-            Path candidate = root.resolve(relative).normalize();
-            if (!candidate.startsWith(root) || !Files.isRegularFile(candidate) || !Files.isReadable(candidate)) {
-                throw new FileStorageException("Restored attachment is missing: " + storedPath);
+            Path candidate;
+            try {
+                candidate = root.resolve(relative).normalize();
+            } catch (java.nio.file.InvalidPathException e) {
+                throw new FileStorageException("Invalid attachment path: " + storedPath);
             }
+            if (relative.matches("^[A-Za-z]:.*") || !candidate.startsWith(root)) {
+                throw new FileStorageException("Unsafe attachment path: " + storedPath);
+            }
+            if (!Files.isRegularFile(candidate) || !Files.isReadable(candidate)) missing.add(relative);
         }
+        return List.copyOf(missing);
+    }
+
+    /** Strict validation is retained for callers that explicitly require every attachment. */
+    public void validateLawAttachmentFiles(Path stagedAttachmentRoot, long expectedRecordCount) {
+        List<String> missing = findMissingLawAttachmentFiles(stagedAttachmentRoot, expectedRecordCount);
+        if (!missing.isEmpty()) throw new FileStorageException("Restored attachment is missing: " + missing.get(0));
     }
 }
