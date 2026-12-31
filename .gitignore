@@ -35,3 +35,13 @@ build/
 
 # Local backend environment
 /.env.local
+
+.env
+.env.*
+!.env.example
+*.local.dpapi
+*.p12
+*.jks
+*.key
+/src/main/resources/backups/
+/attachments/

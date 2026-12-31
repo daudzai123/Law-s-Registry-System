@@ -1,14 +1,15 @@
 package com.mcit.repo;
 
 import com.mcit.entity.ForgotPassword;
-import com.mcit.entity.User;
+import java.time.LocalDateTime;
+import java.util.List;
 import org.springframework.data.jpa.repository.JpaRepository;
 
-import java.util.Optional;
-
 public interface ForgotPasswordRepository extends JpaRepository<ForgotPassword, Long> {
-
-    Optional<ForgotPassword> findFirstByUserAndIsUsedOrderByCreatedDateDesc(User user, Boolean isUsed);
-    ForgotPassword findFirstByUserIdAndIsUsedFalseOrderByCreatedDateDescIdDesc(long userId);
-
+    // Include v1 attempts and deliveries in the rolling limits during the transition.
+    @org.springframework.data.jpa.repository.Query("""
+            select f from ForgotPassword f where f.user.id = ?1 and f.createdDate > ?2
+            and (f.otpCode like 'v1:%' or f.otpCode like 'v2:%') order by f.id desc
+            """)
+    List<ForgotPassword> recentChallenges(long userId, LocalDateTime since);
 }

@@ -14,6 +14,15 @@ $names = 'SPRING_PROFILES_ACTIVE', 'LAWMIS_JWT_SECRET', 'SPRING_DATASOURCE_PASSW
     'LAWMIS_SESSION_BROWSERORIGIN', 'LAWMIS_SESSION_SECURECOOKIES',
     'LAWMIS_LOCAL_SEED_ENABLED', 'LAWMIS_LOCAL_SEED_USERNAME',
     'LAWMIS_LOCAL_SEED_EMAIL', 'LAWMIS_LOCAL_SEED_PASSWORD'
+# A process-level setting takes precedence over the optional per-user Windows fallback.
+if (-not $env:SPRING_MAIL_PASSWORD) {
+    $mailFile = Join-Path $PSScriptRoot '.mail-password.local.dpapi'
+    if (-not $settings['SPRING_MAIL_PASSWORD'] -and (Test-Path -LiteralPath $mailFile)) {
+        $protected = ConvertTo-SecureString ([IO.File]::ReadAllText($mailFile))
+        $settings['SPRING_MAIL_PASSWORD'] = [PSCredential]::new('mail', $protected).GetNetworkCredential().Password
+    }
+    $names += 'SPRING_MAIL_PASSWORD'
+}
 $previous = @{}
 Push-Location -LiteralPath $PSScriptRoot
 try {

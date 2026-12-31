@@ -28,6 +28,23 @@ class SessionSecurityTest {
     }
 
     @Test
+    void otpMatchesIndependentHkdfFixtureAndPreUpgradeJwtStillValidates() {
+        byte[] fixture = new byte[64];
+        java.util.Arrays.fill(fixture, (byte) 42);
+        var jwt = new JwtUtilityClass(Base64.getEncoder().encodeToString(fixture), POLICY);
+        // Node crypto.hkdfSync with empty salt, the v2 info string and 32 output bytes.
+        assertEquals("65bcbae4b4a95a655a0200425d552d7a112259b5ad855f66987245760a7ce077",
+                jwt.otpHash("fixture"));
+        assertNotEquals(jwt.credentialHash("password-recovery-otp-v2", "fixture"), jwt.otpHash("fixture"));
+        UUID id = UUID.randomUUID();
+        String existing = Jwts.builder().setSubject("123").claim("sid", id.toString())
+                .setIssuer(POLICY.issuer()).setAudience(POLICY.audience()).claim("token_use", "session_access")
+                .setExpiration(Date.from(Instant.now().plusSeconds(60)))
+                .signWith(io.jsonwebtoken.security.Keys.hmacShaKeyFor(fixture), SignatureAlgorithm.HS512).compact();
+        assertEquals(new JwtUtilityClass.AccessClaims(123, id), jwt.validateAccessToken(existing));
+    }
+
+    @Test
     void verifiesAccessClaimsAndRejectsInvalidAlgorithmPurposeAndExpiry() {
         String key = testKey();
         var jwt = new JwtUtilityClass(key, POLICY);

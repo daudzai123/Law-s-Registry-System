@@ -1,5 +1,9 @@
 package com.mcit.controller;
 
+import jakarta.validation.constraints.*;
+
+import com.mcit.service.RequestPages;
+
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ibm.icu.util.Calendar;
 import com.ibm.icu.util.IslamicCalendar;
@@ -22,7 +26,6 @@ import io.swagger.v3.core.util.ObjectMapperFactory;
 import lombok.RequiredArgsConstructor;
 import org.springframework.core.io.Resource;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -30,8 +33,6 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
-import org.springframework.data.domain.Sort;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
 import java.util.ArrayList;
 import java.util.List;
@@ -53,10 +54,19 @@ public class LawController {
     private final ActivityLogService activityLogService;
     public record HijriDefaultResponse(int year, int month) {}
 
+    static String logIdentifier(Long sequenceNumber, Long id, String collection) {
+        if (sequenceNumber != null) {
+            return "sequence number: " + sequenceNumber;
+        }
+        String identifier = "record ID: " + id;
+        return collection == null || collection.isBlank()
+                ? identifier : identifier + " and collection: " + collection;
+    }
+
     // Add new law
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<?> addLaw(
-            @RequestPart("law") String lawJson,
+            @RequestPart("law") @Size(max = 16777216) String lawJson,
             @RequestPart(value = "attachment", required = false) MultipartFile attachmentFile,
             @RequestPart(value = "attachmentEng", required = false) MultipartFile attachmentEngFile,
             @RequestPart(value = "attachmentPs", required = false) MultipartFile attachmentPsFile,
@@ -64,6 +74,7 @@ public class LawController {
         try {
             // 1️⃣ Parse JSON
             LawDTO lawDTO = objectMapper.readValue(lawJson, LawDTO.class);
+            lawDTO.validateInput(true);
             
 
             String actor = SecurityContextHolder.getContext()
@@ -122,7 +133,6 @@ public class LawController {
 
                     try {
                         // ✅ Pashto (REQUIRED)
-                        fileStorageService.validatePdfFile(attachmentPsFile);
                         String savedPsFile = fileStorageService.saveLawAttachment(attachmentPsFile);
 
                         AttachmentDTO psAttach = new AttachmentDTO();
@@ -135,7 +145,6 @@ public class LawController {
 
                         // ✅ English (OPTIONAL)
                         if (attachmentEngFile != null && !attachmentEngFile.isEmpty()) {
-                            fileStorageService.validatePdfFile(attachmentEngFile);
                             String savedEngFile = fileStorageService.saveLawAttachment(attachmentEngFile);
 
                             AttachmentDTO engAttach = new AttachmentDTO();
@@ -149,7 +158,6 @@ public class LawController {
 
                         // ✅ Arabic (OPTIONAL)
                         if (attachmentArFile != null && !attachmentArFile.isEmpty()) {
-                            fileStorageService.validatePdfFile(attachmentArFile);
                             String savedArFile = fileStorageService.saveLawAttachment(attachmentArFile);
 
                             AttachmentDTO arAttach = new AttachmentDTO();
@@ -205,7 +213,6 @@ if (lawDTO.getType() != LawType.AHKAM_AND_FRAMIN &&
                     }
 
                     try {
-                        fileStorageService.validatePdfFile(attachmentFile);
                         String savedFile = fileStorageService.saveLawAttachment(attachmentFile);
 
                         AttachmentDTO attachDTO = new AttachmentDTO();
@@ -229,15 +236,10 @@ if (lawDTO.getType() != LawType.AHKAM_AND_FRAMIN &&
             // 4️⃣ Save law
             LawDTO savedLaw = lawService.addLawFromDTO(lawDTO);
 
-            String message;
-            if (savedLaw.getType() == LawType.AHKAM_AND_FRAMIN ||
-                    savedLaw.getType() == LawType.MAJMOA_OF_LAW) {
-                message = savedLaw.getType().getDisplayName()
-                        + " created with title: " + savedLaw.getTitleEng();
-            } else {
-                message = savedLaw.getType().getDisplayName()
-                        + " created with sequence number: " + savedLaw.getSequenceNumber()
-                        + " and title: " + savedLaw.getTitleEng();
+            String message = savedLaw.getType().getDisplayName() + " created with "
+                    + logIdentifier(savedLaw.getSequenceNumber(), savedLaw.getId(), savedLaw.getCollection2());
+            if (savedLaw.getTitleEng() != null && !savedLaw.getTitleEng().isBlank()) {
+                message += " and title: " + savedLaw.getTitleEng();
             }
 
             // ✅ ACTIVITY LOG
@@ -251,16 +253,14 @@ if (lawDTO.getType() != LawType.AHKAM_AND_FRAMIN &&
             return ResponseEntity.status(HttpStatus.CREATED).body(savedLaw);
 
         } catch (Exception e) {
-            e.printStackTrace();
-            return ResponseEntity.badRequest()
-                    .body(Map.of("error", e.getMessage()));
+            return ResponseEntity.badRequest().body(Map.of("error", e instanceof FileStorageException ? e.getMessage() : com.mcit.exception.GlobalExceptionHandler.invalidInput()));
         }
     }
 
     @PatchMapping(value = "/{id}", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
     public ResponseEntity<?> updateLaw(
-            @PathVariable Long id,
-            @RequestPart("law") String lawJson,
+            @PathVariable @Positive Long id,
+            @RequestPart("law") @Size(max = 16777216) String lawJson,
             @RequestPart(value = "attachment", required = false) MultipartFile attachmentFile,
             @RequestPart(value = "attachmentEng", required = false) MultipartFile attachmentEngFile,
             @RequestPart(value = "attachmentPs", required = false) MultipartFile attachmentPsFile,
@@ -269,6 +269,7 @@ if (lawDTO.getType() != LawType.AHKAM_AND_FRAMIN &&
             // 1️⃣ Parse JSON into LawDTO
             LawDTO lawDTO = ObjectMapperFactory.buildStrictGenericObjectMapper()
                     .readValue(lawJson, LawDTO.class);
+            lawDTO.validateInput(false);
 
             String actor = SecurityContextHolder.getContext()
                     .getAuthentication()
@@ -317,7 +318,6 @@ if (lawDTO.getType() != LawType.AHKAM_AND_FRAMIN &&
     try {
         // ✅ Pashto
         if (hasNewPs) {
-            fileStorageService.validatePdfFile(attachmentPsFile);
             String savedPsFile = fileStorageService.saveLawAttachment(attachmentPsFile);
 
             AttachmentDTO psAttach = new AttachmentDTO();
@@ -327,16 +327,10 @@ if (lawDTO.getType() != LawType.AHKAM_AND_FRAMIN &&
             psAttach.setFileSize(attachmentPsFile.getSize());
             psAttach.setMimeType(attachmentPsFile.getContentType());
             attachments.add(psAttach);
-        } else {
-            // ✅ keep existing ps
-            existingAttachments.stream()
-                .filter(att -> "ps".equalsIgnoreCase(att.getLanguage()))
-                .forEach(att -> attachments.add(mapToDTO(att)));
         }
 
         // ✅ English
         if (attachmentEngFile != null && !attachmentEngFile.isEmpty()) {
-            fileStorageService.validatePdfFile(attachmentEngFile);
             String savedEngFile = fileStorageService.saveLawAttachment(attachmentEngFile);
 
             AttachmentDTO engAttach = new AttachmentDTO();
@@ -346,15 +340,10 @@ if (lawDTO.getType() != LawType.AHKAM_AND_FRAMIN &&
             engAttach.setFileSize(attachmentEngFile.getSize());
             engAttach.setMimeType(attachmentEngFile.getContentType());
             attachments.add(engAttach);
-        } else {
-            existingAttachments.stream()
-                .filter(att -> "eng".equalsIgnoreCase(att.getLanguage()))
-                .forEach(att -> attachments.add(mapToDTO(att)));
         }
 
         // ✅ Arabic
         if (attachmentArFile != null && !attachmentArFile.isEmpty()) {
-            fileStorageService.validatePdfFile(attachmentArFile);
             String savedArFile = fileStorageService.saveLawAttachment(attachmentArFile);
 
             AttachmentDTO arAttach = new AttachmentDTO();
@@ -364,35 +353,16 @@ if (lawDTO.getType() != LawType.AHKAM_AND_FRAMIN &&
             arAttach.setFileSize(attachmentArFile.getSize());
             arAttach.setMimeType(attachmentArFile.getContentType());
             attachments.add(arAttach);
-        } else {
-            existingAttachments.stream()
-                .filter(att -> "ar".equalsIgnoreCase(att.getLanguage()))
-                .forEach(att -> attachments.add(mapToDTO(att)));
         }
 
     } catch (FileStorageException ex) {
         return ResponseEntity.badRequest()
             .body(Map.of("error", ex.getMessage()));
     }
-} else {
-                    // Keep existing attachments from attachment table
-                    List<LawAttachment> existingAttachments = lawAttachmentRepository.findByLawId(id);
-                    for (LawAttachment existingAtt : existingAttachments) {
-                        AttachmentDTO attachDTO = new AttachmentDTO();
-                        attachDTO.setLanguage(existingAtt.getLanguage());
-                        attachDTO.setFilePath(existingAtt.getFilePath());
-                        attachDTO.setFileName(existingAtt.getFileName());
-                        attachDTO.setFileSize(existingAtt.getFileSize());
-                        attachDTO.setMimeType(existingAtt.getMimeType());
-                        attachments.add(attachDTO);
-                    }
-                }
+}
             } else if (isSingleAttachmentType) {
                 // Handle single attachment update
                 if (attachmentFile != null && !attachmentFile.isEmpty()) {
-                    // Validate new attachment
-                    fileStorageService.validatePdfFile(attachmentFile);
-
                     // Save new attachment
                     String savedFile = fileStorageService.saveLawAttachment(attachmentFile);
 
@@ -403,18 +373,6 @@ if (lawDTO.getType() != LawType.AHKAM_AND_FRAMIN &&
                     attachDTO.setFileSize(attachmentFile.getSize());
                     attachDTO.setMimeType(attachmentFile.getContentType());
                     attachments.add(attachDTO);
-                } else {
-                    // Keep existing attachments from attachment table
-                    List<LawAttachment> existingAttachments = lawAttachmentRepository.findByLawId(id);
-                    for (LawAttachment existingAtt : existingAttachments) {
-                        AttachmentDTO attachDTO = new AttachmentDTO();
-                        attachDTO.setLanguage(existingAtt.getLanguage());
-                        attachDTO.setFilePath(existingAtt.getFilePath());
-                        attachDTO.setFileName(existingAtt.getFileName());
-                        attachDTO.setFileSize(existingAtt.getFileSize());
-                        attachDTO.setMimeType(existingAtt.getMimeType());
-                        attachments.add(attachDTO);
-                    }
                 }
             }
 
@@ -429,7 +387,7 @@ if (lawDTO.getType() != LawType.AHKAM_AND_FRAMIN &&
                     "Law",
                     updated.getId(),
                     "UPDATE",
-                    "Law updated with sequence number: " + updated.getSequenceNumber(),
+                    "Law updated with " + logIdentifier(updated.getSequenceNumber(), updated.getId(), updated.getCollection2()),
                     actor);
 
             return ResponseEntity.ok(updated);
@@ -438,9 +396,7 @@ if (lawDTO.getType() != LawType.AHKAM_AND_FRAMIN &&
             return ResponseEntity.status(HttpStatus.CONFLICT)
                     .body(Map.of("error", e.getMessage()));
         } catch (Exception e) {
-            e.printStackTrace();
-            return ResponseEntity.badRequest()
-                    .body(Map.of("error", e.getMessage()));
+            return ResponseEntity.badRequest().body(Map.of("error", e instanceof FileStorageException ? e.getMessage() : com.mcit.exception.GlobalExceptionHandler.invalidInput()));
         }
     }
 
@@ -460,7 +416,7 @@ if (lawDTO.getType() != LawType.AHKAM_AND_FRAMIN &&
 
     // Read Law with attachment size
     @GetMapping("/{id}")
-    public ResponseEntity<?> getLawById(@PathVariable Long id) {
+    public ResponseEntity<?> getLawById(@PathVariable @Positive Long id) {
         Law law = lawService.findByIdEntity(id);
         LawResponseDTO lawDTO = lawService.mapToResponseDTOWithSize(law);
         return ResponseEntity.ok(lawDTO);
@@ -469,7 +425,7 @@ if (lawDTO.getType() != LawType.AHKAM_AND_FRAMIN &&
     // Read and Filter
     @GetMapping
     public ResponseEntity<PaginatedResponseDTO<LawResponseDTO>> searchLaws(
-            LawSearchCriteriaDTO criteria,
+            @jakarta.validation.Valid LawSearchCriteriaDTO criteria,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size,
             @RequestParam(defaultValue = "publishDate,desc") String[] sort,
@@ -505,8 +461,8 @@ if (lawDTO.getType() != LawType.AHKAM_AND_FRAMIN &&
     // Check law attachment
     @GetMapping("/by-sequence-number/{sequenceNumber}")
     public ResponseEntity<AttachmentExistDTO> checkLawAttachmentBySequenceNumber(
-            @PathVariable Long sequenceNumber,
-            @RequestParam(required = false) String language) {
+            @PathVariable @PositiveOrZero Long sequenceNumber,
+            @RequestParam(required = false) @Size(max = 1024) String language) {
 
         Optional<Law> lawOpt = lawService.findBySequenceNumber(sequenceNumber)
                 .stream()
@@ -541,7 +497,7 @@ if (lawDTO.getType() != LawType.AHKAM_AND_FRAMIN &&
     }
 
     @DeleteMapping("/{id}")
-    public ResponseEntity<String> deleteLaw(@PathVariable Long id) {
+    public ResponseEntity<String> deleteLaw(@PathVariable @Positive Long id) {
         String actor = SecurityContextHolder.getContext()
                 .getAuthentication()
                 .getName();
@@ -557,7 +513,7 @@ if (lawDTO.getType() != LawType.AHKAM_AND_FRAMIN &&
                 "Law",
                 law.getId(),
                 "DELETE",
-                "Law deleted with sequence number: " + law.getSequenceNumber(),
+                "Law deleted with " + logIdentifier(law.getSequenceNumber(), law.getId(), law.getCollection2()),
                 actor);
 
         return ResponseEntity.ok("Law deleted successfully with ID: " + id);
@@ -567,7 +523,7 @@ if (lawDTO.getType() != LawType.AHKAM_AND_FRAMIN &&
 
     @GetMapping("/search/byTitle")
     public ResponseEntity<?> searchByTitle(
-            @RequestParam String title,
+            @RequestParam @Size(max = 8192) String title,
             @RequestParam(required = false) LawType type) {
 
         return ResponseEntity.ok(
@@ -577,7 +533,7 @@ if (lawDTO.getType() != LawType.AHKAM_AND_FRAMIN &&
     // Search By Exact Title
     @GetMapping("/search/exact-title")
     public ResponseEntity<List<LawResponseDTO>> findByExactTitle(
-            @RequestParam String title,
+            @RequestParam @Size(max = 8192) String title,
             @RequestParam(required = false) LawType type) {
         return ResponseEntity.ok(
                 lawService.findByExactTitle(title, type));
@@ -602,8 +558,8 @@ if (lawDTO.getType() != LawType.AHKAM_AND_FRAMIN &&
     // Endpoint: /api/laws/summary?year=2025&month=12
     @GetMapping("/reports/summary")
     public LawSummaryReportDTO getLawSummary(
-            @RequestParam int year,
-            @RequestParam(required = false) Integer month) {
+            @RequestParam @Min(1) @Max(9999) int year,
+            @RequestParam(required = false) @Min(1) @Max(12) Integer month) {
         return lawService.getLawSummaryByYearAndMonth(year, month);
     }
     @GetMapping("/reports/default-filters")
@@ -638,9 +594,9 @@ public HijriDefaultResponse getDefaults() {
 
     @GetMapping("/download_attachment/{id}")
     public ResponseEntity<Resource> downloadAttachment(
-            @PathVariable Long id,
-            @RequestParam(required = false) String language,
-            @RequestParam(required = false) Long attachmentId) {
+            @PathVariable @Positive Long id,
+            @RequestParam(required = false) @Size(max = 1024) String language,
+            @RequestParam(required = false) @Positive Long attachmentId) {
 
         if (!canAccessStaffAttachments()) {
             return redirectToPublicFile(id, language, attachmentId, false);
@@ -659,15 +615,17 @@ public HijriDefaultResponse getDefaults() {
         return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_OCTET_STREAM)
                 .header(HttpHeaders.CONTENT_DISPOSITION,
-                        "attachment; filename=\"" + resource.getFilename() + "\"")
+                        org.springframework.http.ContentDisposition.attachment().filename(resource.getFilename(), java.nio.charset.StandardCharsets.UTF_8).build().toString())
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Cache-Control", "no-store")
                 .body(resource);
     }
 
     @GetMapping("/view_attachment/{id}")
     public ResponseEntity<Resource> viewAttachment(
-            @PathVariable Long id,
-            @RequestParam(required = false) String language,
-            @RequestParam(required = false) Long attachmentId) {
+            @PathVariable @Positive Long id,
+            @RequestParam(required = false) @Size(max = 1024) String language,
+            @RequestParam(required = false) @Positive Long attachmentId) {
 
         if (!canAccessStaffAttachments()) {
             return redirectToPublicFile(id, language, attachmentId, true);
@@ -692,13 +650,15 @@ public HijriDefaultResponse getDefaults() {
         return ResponseEntity.ok()
                 .contentType(mediaType)
                 .header(HttpHeaders.CONTENT_DISPOSITION,
-                        "inline; filename=\"" + resource.getFilename() + "\"")
+                        org.springframework.http.ContentDisposition.inline().filename(resource.getFilename(), java.nio.charset.StandardCharsets.UTF_8).build().toString())
+                .header("X-Content-Type-Options", "nosniff")
+                .header("Cache-Control", "no-store")
                 .body(resource);
     }
 
     // New endpoint to get all attachments for a law
     @GetMapping("/{id}/attachments")
-    public ResponseEntity<List<AttachmentDTO>> getLawAttachments(@PathVariable Long id) {
+    public ResponseEntity<List<AttachmentDTO>> getLawAttachments(@PathVariable @Positive Long id) {
         List<LawAttachment> attachments = lawAttachmentRepository.findByLawId(id);
         List<AttachmentDTO> attachmentDTOs = attachments.stream()
                 .map(this::toAttachmentDTO)
@@ -717,9 +677,7 @@ public ResponseEntity<PaginatedResponseDTO<LawResponseDTO>> getPublicLaws(
         @RequestParam(required = false) Status status) {
     
     // Match your existing pattern
-    Sort sortOrder = Sort.by(new Sort.Order(Sort.Direction.fromString(sort[1]), sort[0]))
-            .and(Sort.by(Sort.Direction.DESC, "id"));
-    Pageable pageable = PageRequest.of(page, size, sortOrder);
+    Pageable pageable = RequestPages.LAWS.page(page, size, sort);
     
     Page<LawResponseDTO> result = lawService.getPublicLaws(pageable, type, status);
     
@@ -737,7 +695,7 @@ public ResponseEntity<PaginatedResponseDTO<LawResponseDTO>> getPublicLaws(
 // NEW: Public search endpoint (without authentication)
 @GetMapping("/public/search/byTitle")
 public ResponseEntity<List<LawResponseDTO>> searchPublicByTitle(
-        @RequestParam String title,
+        @RequestParam @Size(max = 8192) String title,
         @RequestParam(required = false) LawType type,
         @RequestParam(required = false) Status status) {
     
@@ -748,7 +706,7 @@ public ResponseEntity<List<LawResponseDTO>> searchPublicByTitle(
 //public search by sequence number
 @GetMapping("/public/search/by-sequence-number/{sequenceNumber}")
 public ResponseEntity<List<LawResponseDTO>> searchPublicBySequenceNumber(
-        @PathVariable Long sequenceNumber,
+        @PathVariable @PositiveOrZero Long sequenceNumber,
         @RequestParam(required = false) LawType type,
         @RequestParam(required = false) Status status) {
     
@@ -761,7 +719,7 @@ public ResponseEntity<List<LawResponseDTO>> searchPublicBySequenceNumber(
 // In LawController.java - Update toggleVisibility
 @PatchMapping("/{id}/visibility")
 public ResponseEntity<?> toggleVisibility(
-        @PathVariable Long id,
+        @PathVariable @Positive Long id,
         @RequestParam boolean isPublic) {
     try {
         String actor = SecurityContextHolder.getContext()
@@ -785,29 +743,19 @@ public ResponseEntity<?> toggleVisibility(
         return ResponseEntity.status(HttpStatus.NOT_FOUND)
                 .body(Map.of("error", e.getMessage()));
     } catch (Exception e) {
-        e.printStackTrace();
         return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR)
-                .body(Map.of("error", "Failed to update visibility: " + e.getMessage()));
+                .body(Map.of("error", "Failed to update visibility."));
     }
 }
 
     // New endpoint to delete a specific attachment
     @DeleteMapping("/attachments/{attachmentId}")
-    public ResponseEntity<?> deleteAttachment(@PathVariable Long attachmentId) {
+    public ResponseEntity<?> deleteAttachment(@PathVariable @Positive Long attachmentId) {
         String actor = SecurityContextHolder.getContext()
                 .getAuthentication()
                 .getName();
 
-        LawAttachment attachment = lawAttachmentRepository.findById(attachmentId)
-                .orElseThrow(() -> new RuntimeException("Attachment not found"));
-
-        Long lawId = attachment.getLaw().getId();
-
-        // Delete file from storage
-        fileStorageService.deleteLawAttachment(attachment);
-
-        // Delete from database
-        lawAttachmentRepository.delete(attachment);
+        Long lawId = lawService.removeAttachment(attachmentId);
 
         activityLogService.logActivity(
                 "Law",
@@ -834,13 +782,4 @@ public ResponseEntity<?> toggleVisibility(
         dto.setUploadDate(attachment.getUploadDate());
         return dto;
     }
-    private AttachmentDTO mapToDTO(LawAttachment att) {
-    AttachmentDTO dto = new AttachmentDTO();
-    dto.setLanguage(att.getLanguage());
-    dto.setFilePath(att.getFilePath());
-    dto.setFileName(att.getFileName());
-    dto.setFileSize(att.getFileSize());
-    dto.setMimeType(att.getMimeType());
-    return dto;
-}
 }

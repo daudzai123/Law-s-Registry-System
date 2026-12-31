@@ -1,20 +1,21 @@
 package com.mcit.exception;
 
-import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.validation.FieldError;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
 import org.springframework.web.multipart.MaxUploadSizeExceededException;
 
-import java.util.HashMap;
 import java.util.Map;
-import java.util.Set;
+import org.springframework.context.i18n.LocaleContextHolder;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.web.bind.ServletRequestBindingException;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
@@ -25,9 +26,8 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(429)
                 .header("Retry-After", Long.toString(exception.retryAfter()))
                 .header("Cache-Control", "no-store")
-                .body(Map.of("error", "Too many attempts. Try again later."));
+                .body(Map.of("error", exception.message(LocaleContextHolder.getLocale())));
     }
-
 
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<Map<String, String>> uploadTooLarge(MaxUploadSizeExceededException exception) {
@@ -40,96 +40,39 @@ public class GlobalExceptionHandler {
         return ResponseEntity.status(exception.getStatusCode()).headers(exception.getHeaders()).build();
     }
 
-    // Utility method to get root cause message
-    private String getRootCauseMessage(Throwable e) {
-        Throwable cause = e;
-        while (cause.getCause() != null && cause.getCause() != cause) {
-            cause = cause.getCause();
-        }
-        return cause.getMessage() != null ? cause.getMessage() : e.toString();
+    public static String invalidInput() {
+        return switch (LocaleContextHolder.getLocale().getLanguage()) {
+            case "ps" -> "ورکړل شوي معلومات سم نه دي. مهرباني وکړئ بیا یې وګورئ.";
+            case "fa", "prs", "dr", "da" -> "اطلاعات واردشده درست نیست. لطفاً دوباره بررسی کنید.";
+            default -> "Invalid input. Please check the submitted values.";
+        };
     }
 
-    // 🔹 Handle @Valid validation errors
-    @ExceptionHandler(MethodArgumentNotValidException.class)
-    public ResponseEntity<Map<String, String>> handleValidationExceptions(MethodArgumentNotValidException ex) {
-        Map<String, String> errors = new HashMap<>();
-        for (FieldError error : ex.getBindingResult().getFieldErrors()) {
-            errors.put(error.getField(), error.getDefaultMessage());
-        }
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errors);
+    private ResponseEntity<Map<String, String>> error(int status, String message) {
+        return ResponseEntity.status(status).body(Map.of("error", message, "message", message));
     }
 
-    // 🔹 Handle constraint violations (e.g. @NotNull at persistence level)
-    @ExceptionHandler(ConstraintViolationException.class)
-    public ResponseEntity<Map<String, String>> handleConstraintViolation(ConstraintViolationException ex) {
-        Map<String, String> errors = new HashMap<>();
-        Set<ConstraintViolation<?>> violations = ex.getConstraintViolations();
-
-        for (ConstraintViolation<?> violation : violations) {
-            String fieldName = violation.getPropertyPath().toString();
-            String message = violation.getMessage();
-            errors.put(fieldName, message);
-        }
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errors);
+    @ExceptionHandler({MethodArgumentNotValidException.class, ConstraintViolationException.class,
+            DataIntegrityViolationException.class, IllegalArgumentException.class,
+            HttpMessageNotReadableException.class, ServletRequestBindingException.class,
+            MethodArgumentTypeMismatchException.class, java.time.DateTimeException.class})
+    public ResponseEntity<Map<String, String>> invalidRequest(Exception ignored) {
+        return error(400, invalidInput());
     }
 
-    // 🔹 Handle unique/NOT NULL constraint violations
-    @ExceptionHandler(DataIntegrityViolationException.class)
-    public ResponseEntity<Map<String, String>> handleConstraintViolation(DataIntegrityViolationException e) {
-        String message = extractConstraintMessage(e);
-
-        Map<String, String> errorResponse = new HashMap<>();
-        errorResponse.put("error", "Database Constraint Violation");
-        errorResponse.put("message", message);
-
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST).body(errorResponse);
+    @ExceptionHandler(ResponseStatusException.class)
+    public ResponseEntity<Map<String, String>> status(ResponseStatusException exception) {
+        int code = exception.getStatusCode().value();
+        return error(code, code == 400 ? invalidInput() : "Request could not be completed.");
     }
 
-    private String extractConstraintMessage(DataIntegrityViolationException e) {
-        String message = getRootCauseMessage(e);
-
-        if (message.contains("null value in column")) {
-            int columnStart = message.indexOf("column \"") + 8;
-            int columnEnd = message.indexOf("\"", columnStart);
-            if (columnStart > 7 && columnEnd > columnStart) {
-                String fieldName = message.substring(columnStart, columnEnd).trim();
-                return "Field '" + fieldName + "' cannot be null";
-            }
-        }
-
-        if (message.contains("Key (")) {
-            int keyStart = message.indexOf("Key (") + 5;
-            int keyEnd = message.indexOf(")", keyStart);
-            if (keyStart > 4 && keyEnd > keyStart) {
-                String fieldName = message.substring(keyStart, keyEnd).trim();
-                return "Field '" + fieldName + "' already exists";
-            }
-        }
-
-        return message; // If nothing matched, return raw DB message
-    }
-
-    // 🔹 Handle invalid argument exceptions
-    @ExceptionHandler(IllegalArgumentException.class)
-    public ResponseEntity<Map<String, String>> handleIllegalArgumentException(IllegalArgumentException ex) {
-        return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                .body(Map.of("error", "Invalid update operation", "message", getRootCauseMessage(ex)));
-    }
-
-    // 🔹 Handle resource not found
     @ExceptionHandler(ResourceNotFoundException.class)
-    public ResponseEntity<Map<String, String>> handleResourceNotFoundException(ResourceNotFoundException ex) {
-        return ResponseEntity.status(HttpStatus.NOT_FOUND)
-                .body(Map.of("error", "Resource Not Found", "message", getRootCauseMessage(ex)));
+    public ResponseEntity<Map<String, String>> missing() {
+        return error(404, "Resource not found.");
     }
 
-    // 🔹 Catch-all for all other exceptions
     @ExceptionHandler(Exception.class)
-    public ResponseEntity<Map<String, String>> handleGenericException(Exception e) {
-        Map<String, String> errorResponse = new HashMap<>();
-        errorResponse.put("error", e.getClass().getSimpleName()); // e.g. NullPointerException
-        errorResponse.put("message", getRootCauseMessage(e));     // exact root cause message
-
-        return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).body(errorResponse);
+    public ResponseEntity<Map<String, String>> failed() {
+        return error(500, "Request could not be completed.");
     }
 }

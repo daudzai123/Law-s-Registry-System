@@ -45,6 +45,11 @@ import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+@org.springframework.test.context.TestPropertySource(properties = {
+        "lawmis.api-limits.rules.catalog.ip=12",
+        "lawmis.api-limits.rules.catalog.account=12",
+        "lawmis.api-limits.rules.catalog.concurrent=4"
+})
 @WebMvcTest({BackupController.class, AccountController.class, UserController.class,
         LawController.class, PublicDocumentsController.class, ActivityLogController.class})
 @Import({SecurityConfiguration.class, AuthAbuseGuard.class, SessionCookies.class,
@@ -137,7 +142,7 @@ class BackupControllerTest {
         mvc.perform(write(multipart("/api/backup/restore/backup.zip"), "admin"))
                 .andExpect(status().isForbidden());
         mvc.perform(write(multipart("/api/backup/restore/upload").file(archive()).part(password("wrong")), "admin"))
-                .andExpect(status().isForbidden()).andExpect(content().string("Restore password verification failed."));
+                .andExpect(status().isForbidden()).andExpect(content().string("Incorrect administrator password."));
         verifyNoInteractions(backups);
         mvc.perform(write(multipart("/api/backup/restore/backup.zip").part(password("restore-test")), "admin"))
                 .andExpect(status().isOk()).andExpect(content().string("Restored"));
@@ -257,8 +262,13 @@ class BackupControllerTest {
         }
         mvc.perform(get("/api/laws/download_attachment/10").param("attachmentId", "5"))
                 .andExpect(status().isTemporaryRedirect());
-        mvc.perform(get("/api/laws/public/documents/10/file").param("attachmentId", "5"))
-                .andExpect(status().isOk()).andExpect(content().bytes(new byte[]{1, 2}));
+        String url = "/api/laws/public/documents/10/file?attachmentId=5";
+        mvc.perform(get(url)).andExpect(status().isOk()).andExpect(content().bytes(new byte[]{1, 2}));
+        Files.write(storage.resolve("laws/replaced.pdf"), new byte[]{3, 4, 5});
+        file.setFilePath("laws/replaced.pdf");
+        mvc.perform(get(url)).andExpect(status().isOk()).andExpect(content().bytes(new byte[]{3, 4, 5}));
+        mvc.perform(get(url).header("Range", "bytes=1-2"))
+                .andExpect(status().isPartialContent()).andExpect(content().bytes(new byte[]{4, 5}));
     }
 
     @Test void lawManagersKeepPublishingDeletingAndSelfService() throws Exception {
@@ -275,14 +285,77 @@ class BackupControllerTest {
         mvc.perform(write(delete("/api/laws/10"), "unknown-role")).andExpect(status().isForbidden());
         mvc.perform(get("/api/auth/account").cookie(cookie("manager"))).andExpect(status().isOk())
                 .andExpect(jsonPath("$.id").value(2));
-        var image = new MockMultipartFile("image", "profile.png", "image/png", new byte[]{1});
+        var png = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(2, 2, 1), "png", png);
+        var image = new MockMultipartFile("image", "profile.png", "image/png", png.toByteArray());
         mvc.perform(write(multipart(HttpMethod.PUT, "/api/auth/profile").file(image)
                 .param("id", "1").param("role", "ROLE_ADMIN"), "manager"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.role").value("ROLE_LAW_MANAGER"));
         assertTrue(manager.getProfileImage().startsWith("profileImages/"));
         verify(users, never()).findByIdForUpdate(1L);
         verify(lawService).toggleVisibility(10L, true);
+        mvc.perform(write(delete("/api/laws/attachments/5"), "unknown-role")).andExpect(status().isForbidden());
+        verify(lawService, never()).removeAttachment(5L);
         verify(lawService).deleteById(10L);
+    }
+
+    @Test void credentialedCorsUsesOnlyTheCsrfOriginAndApprovedHeaders() throws Exception {
+        String path = "/api/auth/account";
+        mvc.perform(options(path).header("Origin", ORIGIN)
+                .header("Access-Control-Request-Method", "GET")
+                .header("Access-Control-Request-Headers", "X-LawMIS-Request"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("Access-Control-Allow-Origin", ORIGIN))
+                .andExpect(header().string("Access-Control-Allow-Credentials", "true"));
+        for (String origin : List.of("http://localhost:3000", "http://103.132.98.195", "https://other.invalid")) {
+            mvc.perform(get(path).header("Origin", origin).cookie(cookie("admin")))
+                    .andExpect(status().isForbidden())
+                    .andExpect(header().doesNotExist("Access-Control-Allow-Origin"));
+        }
+        mvc.perform(options(path).header("Origin", ORIGIN)
+                .header("Access-Control-Request-Method", "GET")
+                .header("Access-Control-Request-Headers", "X-Unknown"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test void publicCatalogLimitRunsInsideSecurityChain() throws Exception {
+        for (int i = 0; i < 13; i++) {
+            var result = mvc.perform(get("/api/laws/public/documents/99999")
+                    .with(r -> { r.setRemoteAddr("192.0.2.212"); return r; }));
+            if (i < 12) result.andExpect(status().isNotFound());
+            else result.andExpect(status().isTooManyRequests()).andExpect(header().exists("Retry-After"));
+        }
+    }
+
+    @Test void recoveryRemainsSignedInOnly() throws Exception {
+        for (String endpoint : List.of("forgot-password", "validate-otp-code", "reset-password")) {
+            mvc.perform(post("/api/users/" + endpoint).header("Origin", ORIGIN).header("X-LawMIS-Request", "1")
+                    .contentType("application/json").content("{}")).andExpect(status().isUnauthorized());
+        }
+        verifyNoInteractions(forgotPasswordService);
+    }
+
+    @Test void publicRequestValidation() throws Exception {
+        mvc.perform(get("/api/laws/public").param("sort", "user.password,desc")
+                .locale(java.util.Locale.forLanguageTag("ps")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error").value(
+                        org.hamcrest.Matchers.containsString("معلومات")));
+        mvc.perform(get("/api/laws/public").param("size", "501")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/laws/public/documents/0")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/laws/reports/summary").cookie(cookie("manager"))
+                .param("year", "1448").param("month", "13")).andExpect(status().isBadRequest());
+        mvc.perform(get("/api/laws/public/search/byTitle").param("title", "a".repeat(8193)))
+                .andExpect(status().isBadRequest());
+        String title = "پښتو، قانون دری O'Brien ' OR 1=1 --";
+        mvc.perform(get("/api/laws/public/search/byTitle").param("title", title)).andExpect(status().isOk());
+        verify(lawService).searchPublicByTitle(title, null, null);
+        when(lawService.searchPublicByTitle(title, null, null))
+                .thenThrow(new org.springframework.dao.DataIntegrityViolationException("SQL /private/path"));
+        mvc.perform(get("/api/laws/public/search/byTitle").param("title", title)
+                        .locale(java.util.Locale.forLanguageTag("fa")))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.message").value(
+                        org.hamcrest.Matchers.containsString("اطلاعات")))
+                .andExpect(content().string(org.hamcrest.Matchers.not(org.hamcrest.Matchers.containsString("private"))));
     }
 
     private static User user(long id, Role role) {

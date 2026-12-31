@@ -63,6 +63,7 @@ public class DateConversionService {
 
         // Persian (Hijri-Shamsi) calendar
         Calendar shamsiCal = Calendar.getInstance(new ULocale("fa_IR@calendar=persian"));
+        shamsiCal.setLenient(false);
         shamsiCal.set(y, m, d);
 
         // Convert to Gregorian

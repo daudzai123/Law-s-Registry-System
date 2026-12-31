@@ -1,5 +1,7 @@
 package com.mcit.controller;
 
+import jakarta.validation.constraints.*;
+
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpStatus;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -16,15 +18,16 @@ public class PublicAnalyticsReportController {
     private static final ZoneId KABUL = ZoneId.of("Asia/Kabul");
     private final JdbcTemplate jdbc;
 
+    @org.springframework.transaction.annotation.Transactional(readOnly = true, timeoutString = "${lawmis.api-limits.query-seconds:90}")
     @GetMapping
     public Map<String, Object> report(@RequestParam(required = false) LocalDate from,
                                       @RequestParam(required = false) LocalDate to,
                                       @RequestParam(defaultValue = "0") int page,
-                                      @RequestParam(required = false) String type,
+                                      @RequestParam(required = false) @Size(max = 1024) String type,
                                       @RequestParam(defaultValue = "") String search) {
         LocalDate first = from == null ? LocalDate.of(2000, 1, 1) : from;
         LocalDate last = to == null ? LocalDate.now(KABUL) : to;
-        if (page < 0 || page > 1000 || first.isAfter(last) || search.length() > 150) {
+        if (first.getYear() < 1 || last.getYear() > 9999 || page < 0 || page > 1000 || first.isAfter(last) || search.length() > 150) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST);
         }
         var start = first.atStartOfDay(KABUL).toOffsetDateTime();

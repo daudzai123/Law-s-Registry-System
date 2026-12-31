@@ -76,8 +76,10 @@ public class LogCleanupService {
 
     @Transactional
     public int manualCleanup(int retentionValue, String unit) {
+        // A negative interval would move the cutoff into the future.
+        if (retentionValue < 1 || unit == null) throw new IllegalArgumentException();
         ChronoUnit chronoUnit;
-        switch (unit.toUpperCase()) {
+        switch (unit.toUpperCase(java.util.Locale.ROOT)) {
             case "YEARS":
                 chronoUnit = ChronoUnit.YEARS;
                 break;
@@ -91,7 +93,10 @@ public class LogCleanupService {
                 throw new IllegalArgumentException("Invalid unit: " + unit);
         }
         
-        LocalDateTime cutoff = LocalDateTime.now().minus(retentionValue, chronoUnit);
+        LocalDateTime now = LocalDateTime.now();
+        if (retentionValue > chronoUnit.between(LocalDateTime.of(1, 1, 1, 0, 0), now))
+            throw new IllegalArgumentException();
+        LocalDateTime cutoff = now.minus(retentionValue, chronoUnit);
         int deleted = activityLogRepository.deleteLogsOlderThan(cutoff);
         logger.info("Manual cleanup: deleted {} logs older than {} {}", deleted, retentionValue, unit);
         return deleted;

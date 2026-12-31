@@ -74,9 +74,16 @@ public class AuthAbuseGuard {
 
     public static final class Throttled extends RuntimeException {
         private final long retryAfter;
-        Throttled(long retryAfter) {
+        public Throttled(long retryAfter) {
             super("Too many attempts. Try again later.");
             this.retryAfter = retryAfter;
+        }
+        public String message(java.util.Locale locale) {
+            return switch (locale.getLanguage()) {
+                case "ps" -> "غوښتنې ډېرې دي. لږ وروسته بیا هڅه وکړئ.";
+                case "fa", "prs", "dr" -> "تعداد درخواست‌ها زیاد است. کمی بعد دوباره تلاش کنید.";
+                default -> getMessage();
+            };
         }
         public long retryAfter() { return retryAfter; }
     }

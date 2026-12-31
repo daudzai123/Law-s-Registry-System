@@ -1,5 +1,9 @@
 package com.mcit.controller;
 
+import jakarta.validation.constraints.*;
+
+import com.mcit.service.RequestPages;
+
 import com.mcit.dto.ActivityLogResponseDTO;
 import com.mcit.dto.PaginatedResponseDTO;
 import com.mcit.entity.ActivityLog;
@@ -42,17 +46,20 @@ public class ActivityLogController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size,
             @RequestParam(defaultValue = "id,desc") String[] sort,
-            @RequestParam(required = false) String entityName,
-            @RequestParam(required = false) String action,
-            @RequestParam(required = false) String userName,
-            @RequestParam(required = false) String searchItem,
+            @RequestParam(required = false) @Size(max = 1024) String entityName,
+            @RequestParam(required = false) @Size(max = 1024) String action,
+            @RequestParam(required = false) @Size(max = 1024) String userName,
+            @RequestParam(required = false) @Size(max = 1024) String searchItem,
             @RequestParam(required = false) LocalDate startDate,
             @RequestParam(required = false) LocalDate endDate
     ) {
 
-        // Build Sort
-        Sort sortObj = Sort.by(Sort.Direction.fromString(sort[1]), sort[0]);
-        Pageable pageable = PageRequest.of(page, size, sortObj);
+        if ((startDate != null && (startDate.getYear() < 1 || startDate.getYear() > 9999))
+                || (endDate != null && (endDate.getYear() < 1 || endDate.getYear() > 9999))
+                || (startDate != null && endDate != null && startDate.isAfter(endDate))) {
+            throw new IllegalArgumentException();
+        }
+        Pageable pageable = RequestPages.LOGS.page(page, size, sort);
 
         // If dates are provided, use advanced filter with criteria
         if (startDate != null || endDate != null || searchItem != null) {
@@ -112,7 +119,7 @@ public class ActivityLogController {
     
     @GetMapping("/failed-attempts")
     public ResponseEntity<Long> getFailedAttempts(
-            @RequestParam String username
+            @RequestParam @Size(max = 1024) String username
     ) {
         long count = activityLogService.getFailedAttempts(username);
         return ResponseEntity.ok(count);

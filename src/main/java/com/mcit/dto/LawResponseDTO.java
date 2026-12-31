@@ -13,6 +13,8 @@ public class LawResponseDTO {
     private Long sequenceNumber;
     private String collection;
     private String collection2;
+    private String collection2Dr;
+    private String collection2Eng;
     private String collectionListEng;
     private String collectionListDr;
     private String titleEng;

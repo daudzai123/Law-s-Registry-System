@@ -1,5 +1,7 @@
 package com.mcit.controller;
 
+import jakarta.validation.constraints.*;
+
 import com.mcit.dto.BackupDTO;
 import com.mcit.entity.User;
 import com.mcit.enums.Role;
@@ -176,7 +178,7 @@ public class BackupController {
     }
 
     @DeleteMapping("/delete/{id}")
-    public String deleteBackup(@PathVariable Long id, @AuthenticationPrincipal SessionPrincipal caller) {
+    public String deleteBackup(@PathVariable @Positive Long id, @AuthenticationPrincipal SessionPrincipal caller) {
         String result = backupService.deleteBackup(id);
         activityLogService.logActivity("BackupDB", id, "DELETE_BACKUP",
                 "Deleted backup with ID: " + id, caller.getUsername());

@@ -1,4 +1,6 @@
 package com.mcit.controller;
+
+import jakarta.validation.constraints.*;
 import jakarta.servlet.http.HttpServletRequest;
 import com.mcit.security.AuthAbuseFilter;
 import com.mcit.security.AuthAbuseGuard;
@@ -132,7 +134,7 @@ public class AccountController {
 
     @Transactional
     @PutMapping(value = "/profile", consumes = {"multipart/form-data"})
-    public ResponseEntity<UserProfileDTO> updateProfile(
+    public ResponseEntity<?> updateProfile(
             @AuthenticationPrincipal SessionPrincipal principal,
             @RequestPart(value = "image") MultipartFile imageFile) {
 
@@ -146,17 +148,12 @@ public class AccountController {
         User user = userOpt.get();
 
         if (imageFile != null && !imageFile.isEmpty()) {
-            // Delete old profile image if exists
-            if (user.getProfileImage() != null && !user.getProfileImage().endsWith("default.jpg")) {
-                fileStorageService.deleteProfileImage(user.getProfileImage().replace("profileImages/", ""));
-            }
-
             try {
                 String profileImagePath = fileStorageService.saveProfileImage(imageFile);
                 user.setProfileImage(profileImagePath);
             } catch (FileStorageException ex) {
                 return ResponseEntity.badRequest()
-                        .body((UserProfileDTO) Map.of("error", ex.getMessage()));
+                        .body(Map.of("error", ex.getMessage()));
             }
 
         }
@@ -175,7 +172,7 @@ public class AccountController {
     }
 
     @GetMapping("/profile/image/{username}")
-    public ResponseEntity<Resource> getProfileImage(@PathVariable String username,
+    public ResponseEntity<Resource> getProfileImage(@PathVariable @Size(max = 1024) String username,
             @AuthenticationPrincipal SessionPrincipal caller) {
         boolean ownProfile = caller.getUsername().equals(username);
         if (!ownProfile && caller.getAuthorities().stream()
@@ -189,13 +186,8 @@ public class AccountController {
         String imagePath = userOpt.get().getProfileImage();
         if (imagePath == null || imagePath.isBlank()) return defaultProfileImage();
 
-        Path fullPath = fileStorageService.getProfileImagePath()
-                .resolve(Paths.get(imagePath).getFileName())
-                .normalize();
-
-        if (!Files.exists(fullPath)) return defaultProfileImage();
-
         try {
+            Path fullPath = fileStorageService.readable(imagePath, true);
             Resource resource = new UrlResource(fullPath.toUri());
 
             // Detect media type from extension
@@ -203,9 +195,11 @@ public class AccountController {
             MediaType mediaType = ext.endsWith(".png") ? MediaType.IMAGE_PNG : MediaType.IMAGE_JPEG;
 
             return ResponseEntity.ok()
-                    .contentType(mediaType)
+                    .header("X-Content-Type-Options", "nosniff").contentType(mediaType)
                     .body(resource);
 
+        } catch (com.mcit.exception.ResourceNotFoundException e) {
+            return defaultProfileImage();
         } catch (MalformedURLException e) {
             return ResponseEntity.status(HttpStatus.INTERNAL_SERVER_ERROR).build();
         }
@@ -221,7 +215,7 @@ public class AccountController {
 
     @PostMapping("/authenticate")
     public ResponseEntity<String> authenticateAndGetToken(
-            @RequestBody LoginForm loginForm, HttpServletRequest request, HttpServletResponse response) {
+            @jakarta.validation.Valid @RequestBody LoginForm loginForm, HttpServletRequest request, HttpServletResponse response) {
         String identifier = loginForm.identifier();
         if (identifier == null || loginForm.password() == null) {
             if (identifier != null && !identifier.isBlank()) {
@@ -313,7 +307,7 @@ public class AccountController {
 
     @Transactional
     @PutMapping("/{id}/toggle-active")
-    public ResponseEntity<UserDetailsResponse> toggleUserActive(@PathVariable Long id,
+    public ResponseEntity<UserDetailsResponse> toggleUserActive(@PathVariable @Positive Long id,
             @AuthenticationPrincipal SessionPrincipal caller) {
         Optional<User> existingUser = userRepository.findByIdForUpdate(id);
         if (existingUser.isEmpty()) {

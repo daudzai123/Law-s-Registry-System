@@ -8,9 +8,7 @@ import com.mcit.entity.User;
 import com.mcit.repo.UserRepository;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.data.domain.Page;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Pageable;
-import org.springframework.data.domain.Sort;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
@@ -78,12 +76,7 @@ public class MyUserDetailService implements UserDetailsService {
 
     public Page<User> getUsersPaginated(int page, int size, String[] sort, String username, com.mcit.enums.Role role) {
 
-        Sort sortOrder = Sort.by(
-                Sort.Direction.fromString(sort[1]),
-                sort[0]
-        );
-
-        Pageable pageable = PageRequest.of(page, size, sortOrder);
+        Pageable pageable = RequestPages.USERS.page(page, size, sort);
         if (username != null && !username.isBlank()) {
             String search = username.strip();
             return role == null
@@ -97,12 +90,12 @@ public class MyUserDetailService implements UserDetailsService {
     }
 
     public Page<User> getUsersSorted(int page, int size, String sortBy) {
-        Pageable pageable = PageRequest.of(page, size, Sort.by(sortBy));
+        Pageable pageable = RequestPages.USERS.page(page, size, sortBy, "asc");
         return repository.findAll(pageable);
     }
 
     public Page<User> searchUsersPaginated(String username, int page, int size, String sortBy) {
-        Pageable pageable = PageRequest.of(page, size, Sort.by(sortBy));
+        Pageable pageable = RequestPages.USERS.page(page, size, sortBy, "asc");
         return repository.findByUsernameContainingIgnoreCase(username, pageable);
     }
 

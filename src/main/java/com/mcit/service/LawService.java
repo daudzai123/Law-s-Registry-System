@@ -21,9 +21,6 @@ import org.springframework.data.jpa.domain.Specification;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.util.*;
 import java.util.stream.Collectors;
 
@@ -50,6 +47,8 @@ public class LawService {
             law.setSequenceNumber(null);
             law.setCollection(dto.getCollection());
             law.setCollection2(dto.getCollection2());
+            law.setCollection2Dr(org.springframework.util.StringUtils.hasText(dto.getCollection2Dr()) ? dto.getCollection2Dr() : null);
+            law.setCollection2Eng(org.springframework.util.StringUtils.hasText(dto.getCollection2Eng()) ? dto.getCollection2Eng() : null);
             law.setCollectionListEng(dto.getCollectionListEng());
             law.setCollectionListDr(dto.getCollectionListDr());
         }
@@ -116,6 +115,7 @@ public class LawService {
     }
 
 // Search and Filter
+@Transactional(readOnly = true, timeoutString = "${lawmis.api-limits.query-seconds:90}")
 public Page<Law> searchLaws(LawSearchCriteriaDTO criteria, int page, int size, String[] sort) {
     Specification<Law> spec = LawSpecification.filterByCriteria(criteria);
     
@@ -124,18 +124,16 @@ public Page<Law> searchLaws(LawSearchCriteriaDTO criteria, int page, int size, S
     // - If types specified: only those types
     // - If no types specified: ALL 6 types
     
-    Sort sortOrder = Sort.by(Sort.Direction.DESC, "publishDate")
-            .and(Sort.by(Sort.Direction.DESC, "id"));
-    if (sort != null && sort.length >= 2 && !("id".equals(sort[0]) && "asc".equalsIgnoreCase(sort[1]))) {
-        sortOrder = Sort.by(Sort.Direction.fromString(sort[1]), sort[0])
-                .and(Sort.by(Sort.Direction.DESC, "id"));
+    // Preserve the staff search's historical default.
+    if (sort == null || (sort.length == 2 && "id".equals(sort[0]) && "asc".equalsIgnoreCase(sort[1]))) {
+        sort = new String[]{"publishDate", "desc"};
     }
-    Pageable pageable = PageRequest.of(page, size, sortOrder);
-    
+    Pageable pageable = RequestPages.LAWS.page(page, size, sort);
     return lawRepository.findAll(spec, pageable);
 }
 
     // Search By Title
+@Transactional(readOnly = true, timeoutString = "${lawmis.api-limits.query-seconds:90}")
 public List<LawResponseDTO> searchByTitle(String title, LawType type) {
     String normalizedQuery = normalizeTitleSearchText(title);
     if (normalizedQuery.isBlank()) return List.of();
@@ -186,6 +184,7 @@ private String normalizeTitleSearchText(String text) {
 }
 
     // Find By Exact Title
+    @Transactional(readOnly = true, timeoutString = "${lawmis.api-limits.query-seconds:90}")
     public List<LawResponseDTO> findByExactTitle(String title, LawType type) {
         List<Law> laws = lawRepository.findByExactTitleFlexible(title, type);
 
@@ -199,6 +198,7 @@ private String normalizeTitleSearchText(String text) {
                 .collect(Collectors.toList());
     }
 
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.SERIALIZABLE)
     public LawDTO updateLawFromDTO(Long id, LawDTO updates) {
 
         // 1️⃣ Find existing law
@@ -239,6 +239,10 @@ private String normalizeTitleSearchText(String text) {
             existing.setDescriptionEng(updates.getDescriptionEng());
         if (updates.getCollection2() != null)
             existing.setCollection2(updates.getCollection2());
+        if (updates.getCollection2Dr() != null)
+            existing.setCollection2Dr(updates.getCollection2Dr().isBlank() ? null : updates.getCollection2Dr());
+        if (updates.getCollection2Eng() != null)
+            existing.setCollection2Eng(updates.getCollection2Eng().isBlank() ? null : updates.getCollection2Eng());
         if (updates.getCollectionListEng() != null)
             existing.setCollectionListEng(updates.getCollectionListEng());
         if (updates.getCollectionListDr() != null)
@@ -278,121 +282,41 @@ private String normalizeTitleSearchText(String text) {
         // 3️⃣ Save law
         Law saved = lawRepository.saveAndFlush(existing);
         
-        // 4️⃣ Handle attachments if provided
-     if (updates.getAttachments() != null) {
-
-    if (saved.getSequenceNumber() != null) {
-
-        List<Law> sameSequenceLaws =
-                lawRepository.findBySequenceNumber(saved.getSequenceNumber());
-
-        for (Law law : sameSequenceLaws) {
-
-            // delete old attachments
-            lawAttachmentRepository.deleteByLawId(law.getId());
-
-            // add new attachments
-            for (AttachmentDTO attachDTO : updates.getAttachments()) {
-
-                LawAttachment attachment = new LawAttachment();
-
-                attachment.setLaw(law);
-                attachment.setLanguage(attachDTO.getLanguage());
-                attachment.setFilePath(attachDTO.getFilePath());
-                attachment.setFileName(attachDTO.getFileName());
-                attachment.setFileSize(attachDTO.getFileSize());
-                attachment.setMimeType(attachDTO.getMimeType());
-                attachment.setIsPrimary(
-                    attachDTO.getIsPrimary() != null
-                        ? attachDTO.getIsPrimary()
-                        : false
-                );
-
-                attachment.setVersion(
-                    attachDTO.getVersion() != null
-                        ? attachDTO.getVersion()
-                        : 1
-                );
-
-                attachment.setUploadedBy(saved.getUser());
-
-                lawAttachmentRepository.save(attachment);
-            }
-        }
-
-    } else {
-
-        // if no sequence number update only one law
-        lawAttachmentRepository.deleteByLawId(saved.getId());
-
-        for (AttachmentDTO attachDTO : updates.getAttachments()) {
-
-            LawAttachment attachment = new LawAttachment();
-
-            attachment.setLaw(saved);
-            attachment.setLanguage(attachDTO.getLanguage());
-            attachment.setFilePath(attachDTO.getFilePath());
-            attachment.setFileName(attachDTO.getFileName());
-            attachment.setFileSize(attachDTO.getFileSize());
-            attachment.setMimeType(attachDTO.getMimeType());
-
-            lawAttachmentRepository.save(attachment);
-        }
-    }
-}
-        
+        synchronizeAttachments(saved, updates.getAttachments());
         return toDTO(saved);
     }
-    
-    // Update only attachments
-public LawDTO updateLawAttachments(Long lawId, List<AttachmentDTO> attachments) {
 
-    Law law = lawRepository.findById(lawId)
-            .orElseThrow(() ->
-                    new ResourceNotFoundException("Law not found with id: " + lawId));
-
-    List<Law> lawsToUpdate;
-
-    // If has sequence number update all same sequence
-    if (law.getSequenceNumber() != null) {
-        lawsToUpdate =
-                lawRepository.findBySequenceNumber(law.getSequenceNumber());
-    } else {
-        lawsToUpdate = List.of(law);
-    }
-
-    for (Law item : lawsToUpdate) {
-
-        lawAttachmentRepository.deleteByLawId(item.getId());
-
-        for (AttachmentDTO attachDTO : attachments) {
-
-            LawAttachment attachment = new LawAttachment();
-
-            attachment.setLaw(item);
-            attachment.setLanguage(attachDTO.getLanguage());
-            attachment.setFilePath(attachDTO.getFilePath());
-            attachment.setFileName(attachDTO.getFileName());
-            attachment.setFileSize(attachDTO.getFileSize());
-            attachment.setMimeType(attachDTO.getMimeType());
-            attachment.setIsPrimary(
-                    attachDTO.getIsPrimary() != null
-                            ? attachDTO.getIsPrimary()
-                            : false);
-
-            attachment.setVersion(
-                    attachDTO.getVersion() != null
-                            ? attachDTO.getVersion()
-                            : 1);
-
-            attachment.setUploadedBy(item.getUser());
-
-            lawAttachmentRepository.save(attachment);
+    void synchronizeAttachments(Law saved, List<AttachmentDTO> changes) {
+        if (changes == null || changes.isEmpty()) return;
+        List<Law> group = saved.getSequenceNumber() == null ? List.of(saved)
+                : lawRepository.findBySequenceNumber(saved.getSequenceNumber());
+        for (Law law : group) {
+            List<LawAttachment> current = lawAttachmentRepository.findByLawId(law.getId());
+            for (AttachmentDTO change : changes) {
+                List<LawAttachment> matches = current.stream()
+                        .filter(a -> change.getLanguage().equalsIgnoreCase(a.getLanguage())).toList();
+                if (matches.size() > 1) throw new IllegalStateException("Ambiguous attachment language");
+                LawAttachment target = matches.isEmpty() ? new LawAttachment() : matches.get(0);
+                target.setLaw(law);
+                target.setLanguage(change.getLanguage());
+                target.setFilePath(change.getFilePath());
+                target.setFileName(change.getFileName());
+                target.setFileSize(change.getFileSize());
+                target.setMimeType(change.getMimeType());
+                target.setUploadedBy(saved.getUser());
+                lawAttachmentRepository.save(target);
+            }
         }
     }
 
-    return toDTO(law);
-}
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.SERIALIZABLE)
+    public Long removeAttachment(Long id) {
+        LawAttachment record = lawAttachmentRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Attachment unavailable"));
+        Long lawId = record.getLaw().getId();
+        lawAttachmentRepository.delete(record);
+        return lawId;
+    }
 
     // find by sequence number
     public List<Law> findBySequenceNumber(Long sequenceNumber) {
@@ -400,29 +324,12 @@ public LawDTO updateLawAttachments(Long lawId, List<AttachmentDTO> attachments) 
     }
 
     // Delete
+    @Transactional(isolation = org.springframework.transaction.annotation.Isolation.SERIALIZABLE)
     public void deleteById(Long id) {
         // 1️⃣ Find the law first
         Law law = lawRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Law not found with id: " + id));
 
-        // 2️⃣ Delete all attachments from storage
-        List<LawAttachment> attachments = lawAttachmentRepository.findByLawId(id);
-       for (LawAttachment attachment : attachments) {
-    String filePath = attachment.getFilePath();
-
-    if (filePath != null && !filePath.isBlank()) {
-
-        // 🔍 Check if file is used by other laws
-        long usageCount = lawAttachmentRepository.countByFilePath(filePath);
-
-        // ✅ Only delete if this is the LAST usage
-        if (usageCount <= 1) {
-            fileStorageService.deleteLawAttachment(filePath);
-        }
-    }
-}
-
-        // 3️⃣ Delete the law record (attachments will be deleted automatically due to cascade)
         lawRepository.deleteById(id);
     }
 
@@ -453,6 +360,7 @@ public LawDTO updateLawAttachments(Long lawId, List<AttachmentDTO> attachments) 
         return result;
     }
 
+    @Transactional(readOnly = true, timeoutString = "${lawmis.api-limits.query-seconds:90}")
     public LawSummaryReportDTO getLawSummaryByYearAndMonth(int year, Integer month) {
         String yearStr = String.valueOf(year);
         String yearMonth = month != null ? String.format("%s-%02d", yearStr, month) : null;
@@ -530,6 +438,8 @@ public LawDTO updateLawAttachments(Long lawId, List<AttachmentDTO> attachments) 
         dto.setSequenceNumber(law.getSequenceNumber());
         dto.setCollection(law.getCollection());
         dto.setCollection2(law.getCollection2());
+        dto.setCollection2Dr(law.getCollection2Dr());
+        dto.setCollection2Eng(law.getCollection2Eng());
         dto.setCollectionListEng(law.getCollectionListEng());
         dto.setCollectionListDr(law.getCollectionListDr());
         dto.setTitleEng(law.getTitleEng());
@@ -582,6 +492,8 @@ public LawDTO updateLawAttachments(Long lawId, List<AttachmentDTO> attachments) 
         dto.setSequenceNumber(law.getSequenceNumber());
         dto.setCollection(law.getCollection());
         dto.setCollection2(law.getCollection2());
+        dto.setCollection2Dr(law.getCollection2Dr());
+        dto.setCollection2Eng(law.getCollection2Eng());
         dto.setCollectionListEng(law.getCollectionListEng());
         dto.setCollectionListDr(law.getCollectionListDr());
         dto.setTitleEng(law.getTitleEng());
@@ -646,14 +558,9 @@ public LawDTO updateLawAttachments(Long lawId, List<AttachmentDTO> attachments) 
         if (filePath == null || filePath.isBlank()) {
             return null;
         }
-        try {
-            Path filePathObj = fileStorageService.getLawAttachmentPath().resolve(filePath.replace("laws/", ""));
-            return Files.size(filePathObj);
-        } catch (IOException e) {
-            return null;
-        }
+        return fileStorageService.getFileSizeInBytes(filePath, false);
     }
-    
+
     // In LawService
     public Law findByIdEntity(Long id) {
         return lawRepository.findById(id)
@@ -702,12 +609,14 @@ public LawDTO toggleVisibility(Long id, boolean isPublic) {
 }
 
 // Get public laws with pagination
+@Transactional(readOnly = true, timeoutString = "${lawmis.api-limits.query-seconds:90}")
 public Page<LawResponseDTO> getPublicLaws(Pageable pageable, LawType type, Status status) {
     Page<Law> laws = lawRepository.findAllPublicByTypeAndStatus(type, status, pageable);
     return laws.map(this::mapToResponseDTOWithSize);
 }
 
 // Search public laws by title
+@Transactional(readOnly = true, timeoutString = "${lawmis.api-limits.query-seconds:90}")
 public List<LawResponseDTO> searchPublicByTitle(String title, LawType type, Status status) {
     String normalizedQuery = normalizeTitleSearchText(title);
     if (normalizedQuery.isBlank()) return List.of();
@@ -719,6 +628,7 @@ public List<LawResponseDTO> searchPublicByTitle(String title, LawType type, Stat
     return mapSearchResultsWithSize(laws);
 }
 // Search public laws by sequence number
+@Transactional(readOnly = true, timeoutString = "${lawmis.api-limits.query-seconds:90}")
 public List<LawResponseDTO> searchPublicBySequenceNumber(Long sequenceNumber, LawType type, Status status) {
 
     List<Law> laws = lawRepository.searchPublicBySequenceNumber(sequenceNumber, type, status);

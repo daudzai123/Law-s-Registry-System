@@ -13,6 +13,8 @@ public class ForgotPassword {
         @GeneratedValue(strategy = GenerationType.IDENTITY)
         private Long id;
 
+        @lombok.ToString.Exclude
+        @com.fasterxml.jackson.annotation.JsonIgnore
         private String otpCode;
         private LocalDateTime otpExpirationDate;
         private Boolean isUsed;

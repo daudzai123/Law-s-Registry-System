@@ -185,6 +185,15 @@ class DbBackupServiceTest {
         return new MockMultipartFile("backup", "old-v2.zip", "application/zip", data.toByteArray());
     }
 
+    @Test void uploadedNameNeverSelectsToolOrOptions() throws Exception {
+        var archive = packageUpload(false, false, false);
+        String name = "--dbname=other; echo injected.zip";
+        service.restoreUpload(new MockMultipartFile("backup", name, "application/zip", archive.getBytes()));
+        verify(runner, atLeastOnce()).run(argThat(args -> args.contains("--single-transaction")));
+        verify(runner, never()).run(argThat(args -> !List.of("pg_dump", "pg_restore").contains(args.get(0))
+                || args.stream().anyMatch(arg -> arg.contains("other") || arg.contains("injected"))));
+    }
+
     @Test void oldV2BackupWithMissingPdfRestoresAvailableFilesAndReportsWarning() throws Exception {
         var upload = packageUpload(true, false, false);
         String result = service.restoreUpload(upload);

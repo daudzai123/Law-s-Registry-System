@@ -33,7 +33,7 @@ class RestoreProgressServiceTest {
             assertThrows(IOException.class,()->progress.track(id,"admin",()->{throw new IOException("failed");}));
             assertTrue(progress.get(id,"admin").failed());
             assertTrue(progress.get(id,"admin").finished());
-            assertEquals("failed",progress.get(id,"admin").message());
+            assertEquals("Backup or restore failed.",progress.get(id,"admin").message());
             assertThrows(IllegalStateException.class,()->progress.track(id,"admin",()->"again"));
         } finally {progress.close();}
     }

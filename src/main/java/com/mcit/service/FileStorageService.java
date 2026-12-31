@@ -16,15 +16,14 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
-import java.util.Arrays;
 import java.util.List;
 
 @Service
 public class FileStorageService {
 
     private final LawAttachmentRepository lawAttachmentRepository;
-    private static final long MAX_FILE_SIZE = 100 * 1024 * 1024;
+    @Value("${file.storage.max-bytes:104857600}")
+    private long maxBytes = 104857600;
 
     @Value("${file.storage.base-path}")
     private String basePath;
@@ -48,6 +47,11 @@ public class FileStorageService {
         this.profileImageLocation = Paths.get(basePath, profileSubdir).toAbsolutePath().normalize();
 
         try {
+            checkLinks(lawAttachmentLocation);
+            checkLinks(profileImageLocation);
+            Path root = Paths.get(basePath).toAbsolutePath().normalize();
+            if (!lawAttachmentLocation.startsWith(root) || !profileImageLocation.startsWith(root)
+                    || lawAttachmentLocation.equals(profileImageLocation)) throw new IOException();
             Files.createDirectories(this.lawAttachmentLocation);
             Files.createDirectories(this.profileImageLocation);
         } catch (Exception ex) {
@@ -70,108 +74,106 @@ public class FileStorageService {
     }
 
     public String saveLawAttachment(MultipartFile file) {
-        validatePdfFile(file);
-
-        String originalFileName = StringUtils.cleanPath(file.getOriginalFilename());
-        String extension = StringUtils.getFilenameExtension(originalFileName);
-        String baseName = originalFileName.replace("." + extension, "");
-        String timestamp = String.valueOf(System.currentTimeMillis());
-        String fileName = baseName + "_" + timestamp + "." + extension;
-
-        try {
-            Files.createDirectories(this.lawAttachmentLocation);
-            Path targetLocation = this.lawAttachmentLocation.resolve(fileName).normalize();
-            if (!targetLocation.startsWith(this.lawAttachmentLocation)) {
-                throw new FileStorageException("Invalid law attachment filename.");
-            }
-            Files.copy(file.getInputStream(), targetLocation, StandardCopyOption.REPLACE_EXISTING);
-            return "laws/" + fileName;
-        } catch (IOException ex) {
-            throw new FileStorageException("Could not store law attachment " + fileName, ex);
-        }
-    }
-
-    public void validatePdfFile(MultipartFile file) {
-        if (file.getSize() > MAX_FILE_SIZE) {
-            throw new FileStorageException("Attachment size exceeds 100MB limit.");
-        }
-
-        String contentType = file.getContentType();
-        String filename = file.getOriginalFilename();
-
-        boolean validContentType = "application/pdf".equalsIgnoreCase(contentType);
-        boolean validExtension = filename != null && filename.toLowerCase().endsWith(".pdf");
-
-        if (!(validContentType && validExtension)) {
-            throw new FileStorageException("Only PDF files are allowed for law attachments.");
-        }
+        return store(file, false);
     }
 
     public String saveProfileImage(MultipartFile file) {
-        validateImageFile(file);
+        return store(file, true);
+    }
 
-        String extension = StringUtils.getFilenameExtension(file.getOriginalFilename());
-        String fileName = "profile_" + System.currentTimeMillis() + "." + extension;
+    private static final java.util.concurrent.Semaphore PARSERS = new java.util.concurrent.Semaphore(2);
 
+    private String store(MultipartFile file, boolean image) {
+        String name = file.getOriginalFilename();
+        String ext = StringUtils.getFilenameExtension(name);
+        if (ext == null || name.length() > 255 || unsafe(name))
+            throw new FileStorageException("Choose a valid filename.");
+        ext = ext.toLowerCase(java.util.Locale.ROOT);
+        String mime = switch (ext) {
+            case "jpg", "jpeg" -> "image/jpeg";
+            case "png" -> "image/png";
+            case "pdf" -> "application/pdf";
+            default -> "";
+        };
+        if (mime.isEmpty() || image != mime.startsWith("image/") || !mime.equalsIgnoreCase(file.getContentType()))
+            throw new FileStorageException(image ? "Choose a JPEG or PNG image." : "Choose a PDF document.");
+        if (file.isEmpty() || file.getSize() > maxBytes)
+            throw new FileStorageException("File is empty or too large.");
+        if (!PARSERS.tryAcquire()) throw new FileStorageException("Upload busy. Please retry.");
+        Path temp = null;
         try {
-            Files.createDirectories(this.profileImageLocation);
-            Path targetLocation = this.profileImageLocation.resolve(fileName).normalize();
-            Files.copy(file.getInputStream(), targetLocation, StandardCopyOption.REPLACE_EXISTING);
-            return "profileImages/" + fileName;
-        } catch (IOException ex) {
-            throw new FileStorageException("Could not store profile image " + fileName, ex);
+            temp = Files.createTempFile("lawmis-", ".part");
+            try (var in = file.getInputStream(); var out = Files.newOutputStream(temp)) {
+                byte[] buffer = new byte[16384];
+                long total = 0;
+                for (int n; (n = in.read(buffer)) != -1;) {
+                    if ((total += n) > maxBytes) throw new IOException();
+                    out.write(buffer, 0, n);
+                }
+                if (total != file.getSize()) throw new IOException();
+            }
+            UploadValidator.check(temp, mime);
+            String leaf = java.util.UUID.randomUUID() + "." + ext;
+            Path target = resolve(leaf, image);
+            // No replacement option. Only remove a partial file created by this attempt.
+            boolean created = false;
+            try (var out = Files.newOutputStream(target, java.nio.file.StandardOpenOption.CREATE_NEW)) {
+                created = true;
+                Files.copy(temp, out);
+            } catch (IOException e) {
+                if (created) Files.deleteIfExists(target);
+                throw e;
+            }
+            return (image ? "profileImages/" : "laws/") + leaf;
+        } catch (Exception | StackOverflowError e) {
+            throw new FileStorageException("File could not be saved. Check its format, size and content.", e);
+        } finally {
+            PARSERS.release();
+            try {
+                if (temp != null) Files.deleteIfExists(temp);
+            } catch (IOException e) {
+                LOG.warn("Upload temporary file cleanup failed");
+            }
         }
     }
 
-    public void validateImageFile(MultipartFile file) {
-        if (file.getSize() > MAX_FILE_SIZE) {
-            throw new FileStorageException("Profile image size exceeds 100MB limit.");
-        }
+    private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(FileStorageService.class);
 
-        String extension = StringUtils.getFilenameExtension(file.getOriginalFilename());
-        if (extension == null || !Arrays.asList("jpg", "jpeg", "png").contains(extension.toLowerCase())) {
-            throw new FileStorageException("Only JPG, JPEG, PNG files are allowed for profile images.");
+    private static boolean unsafe(String name) {
+        return name.isBlank() || name.contains("/") || name.contains("\\") || name.contains(":")
+                || name.equals(".") || name.equals("..") || name.chars().anyMatch(Character::isISOControl);
+    }
+
+    private static void checkLinks(Path path) throws IOException {
+        for (Path p = path; p != null; p = p.getParent()) {
+            if (Files.isSymbolicLink(p)) throw new IOException();
         }
     }
 
-    public void deleteLawAttachment(String attachmentPath) {
-        if (attachmentPath == null || attachmentPath.isBlank()) {
-            return;
+    private Path resolve(String stored, boolean image) throws IOException {
+        Path folder = image ? profileImageLocation : lawAttachmentLocation;
+        String prefix = image ? "profileImages/" : "laws/";
+        String leaf = stored.startsWith(prefix) ? stored.substring(prefix.length()) : stored;
+        for (String part : leaf.split("/", -1)) {
+            if (unsafe(part)) throw new IOException();
         }
+        Path file = folder.resolve(leaf);
+        checkLinks(file);
+        if (!file.getParent().toRealPath().equals(file.getParent())) throw new IOException();
+        return file;
+    }
 
+    public Path readable(String stored, boolean image) {
         try {
-            String fileName = attachmentPath.replace("laws/", "");
-            Path pathToDelete = lawAttachmentLocation.resolve(fileName).normalize();
-            Files.deleteIfExists(pathToDelete);
-        } catch (IOException ex) {
-            throw new FileStorageException("Could not delete file: " + attachmentPath, ex);
+            Path path = resolve(stored, image);
+            if (Files.isRegularFile(path, java.nio.file.LinkOption.NOFOLLOW_LINKS) && Files.isReadable(path)
+                    && path.toRealPath().equals(path))
+                return path;
+            LOG.warn("Missing or incompatible {} reference", image ? "profile" : "law");
+        } catch (Exception ignored) {
+            LOG.warn("Blocked unsafe or inaccessible {} reference", image ? "profile" : "law");
         }
-    }
-
-    public void deleteLawAttachment(LawAttachment attachment) {
-        if (attachment != null && attachment.getFilePath() != null && !attachment.getFilePath().isBlank()) {
-            deleteLawAttachment(attachment.getFilePath());
-        }
-    }
-
-    public void deleteAllLawAttachments(Long lawId) {
-        List<LawAttachment> attachments = lawAttachmentRepository.findByLawId(lawId);
-        for (LawAttachment attachment : attachments) {
-            deleteLawAttachment(attachment);
-        }
-    }
-
-    public void deleteProfileImage(String fileName) {
-        deleteFile(profileImageLocation, fileName);
-    }
-
-    private void deleteFile(Path folder, String fileName) {
-        try {
-            Path pathToDelete = folder.resolve(fileName).normalize();
-            Files.deleteIfExists(pathToDelete);
-        } catch (IOException ex) {
-            throw new FileStorageException("Could not delete file: " + fileName, ex);
-        }
+        throw new ResourceNotFoundException("File unavailable");
     }
 
     public Resource loadLawAttachmentById(Long lawId, String language) {
@@ -189,24 +191,7 @@ public class FileStorageService {
             throw new ResourceNotFoundException("No attachment found for law id: " + lawId + " with language: " + language);
         }
 
-        LawAttachment attachment = attachments.get(0);
-        String attachmentPath = attachment.getFilePath();
-
-        if (attachmentPath == null || attachmentPath.isBlank()) {
-            throw new ResourceNotFoundException("No file path found for attachment");
-        }
-
-        try {
-            Path filePath = this.lawAttachmentLocation.resolve(attachmentPath.replace("laws/", "")).normalize();
-
-            if (!Files.exists(filePath) || !Files.isReadable(filePath)) {
-                throw new FileStorageException("File does not exist or is not readable: " + attachmentPath);
-            }
-
-            return new PathResource(filePath);
-        } catch (Exception e) {
-            throw new FileStorageException("Error loading file: " + attachmentPath, e);
-        }
+        return loadAttachmentFile(attachments.get(0));
     }
 
     public Resource loadLawAttachmentByAttachmentId(Long attachmentId) {
@@ -229,17 +214,12 @@ public class FileStorageService {
             throw new ResourceNotFoundException("No file path found for attachment id: " + attachment.getId());
         }
 
-        try {
-            Path filePath = this.lawAttachmentLocation.resolve(attachmentPath.replace("laws/", "")).normalize();
-
-            if (!Files.exists(filePath) || !Files.isReadable(filePath)) {
-                throw new FileStorageException("File does not exist or is not readable: " + attachmentPath);
+        return new PathResource(readable(attachmentPath, false)) {
+            @Override public String getFilename() {
+                String name = attachment.getFileName();
+                return name == null || unsafe(name) ? super.getFilename() : name;
             }
-
-            return new PathResource(filePath);
-        } catch (Exception e) {
-            throw new FileStorageException("Error loading file: " + attachmentPath, e);
-        }
+        };
     }
 
     public Resource loadLawAttachmentById(Long lawId) {
@@ -290,24 +270,9 @@ public class FileStorageService {
     }
 
     public Long getFileSizeInBytes(String filePath, boolean isProfileImage) {
-        Path folder = isProfileImage ? profileImageLocation : lawAttachmentLocation;
-
-        if (filePath == null) {
-            return null;
-        }
-
         try {
-            String cleanFileName = filePath;
-
-            if (filePath.startsWith("laws/")) {
-                cleanFileName = filePath.replace("laws/", "");
-            } else if (filePath.startsWith("profileImages/")) {
-                cleanFileName = filePath.replace("profileImages/", "");
-            }
-
-            Path filePathObj = folder.resolve(cleanFileName).normalize();
-            return Files.size(filePathObj);
-        } catch (IOException e) {
+            return Files.size(readable(filePath, isProfileImage));
+        } catch (IOException | ResourceNotFoundException e) {
             return null;
         }
     }
@@ -321,26 +286,7 @@ public class FileStorageService {
     }
 
     public boolean fileExists(String filePath, boolean isProfileImage) {
-        Path folder = isProfileImage ? profileImageLocation : lawAttachmentLocation;
-
-        if (filePath == null) {
-            return false;
-        }
-
-        try {
-            String cleanFileName = filePath;
-
-            if (filePath.startsWith("laws/")) {
-                cleanFileName = filePath.replace("laws/", "");
-            } else if (filePath.startsWith("profileImages/")) {
-                cleanFileName = filePath.replace("profileImages/", "");
-            }
-
-            Path filePathObj = folder.resolve(cleanFileName).normalize();
-            return Files.exists(filePathObj) && Files.isReadable(filePathObj);
-        } catch (Exception e) {
-            return false;
-        }
+        return getFileSizeInBytes(filePath, isProfileImage) != null;
     }
 
     public long getLawAttachmentRecordCount() {

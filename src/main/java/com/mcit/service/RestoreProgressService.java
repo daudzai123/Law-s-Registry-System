@@ -35,7 +35,7 @@ public class RestoreProgressService {
     public synchronized String create(String owner) {
         Instant oldest = Instant.now().minus(Duration.ofHours(24));
         jobs.entrySet().removeIf(entry -> entry.getValue().snapshot.updatedAt().isBefore(oldest));
-        if (jobs.size() >= 100) throw new IllegalStateException("Too many restore sessions. Please try again later.");
+        if (jobs.size() >= 100) throw new com.mcit.security.AuthAbuseGuard.Throttled(60);
         String id = UUID.randomUUID().toString();
         jobs.put(id, new Job(id, owner));
         return id;
@@ -61,7 +61,7 @@ public class RestoreProgressService {
                     result instanceof String message ? message : null, job.startedAt, Instant.now(), Instant.now());
             return result;
         } catch (IOException | InterruptedException | RuntimeException e) {
-            job.snapshot = new Snapshot(id, "FAILED", null, 0, 0, true, true, e.getMessage(), job.startedAt, Instant.now(), Instant.now());
+            job.snapshot = new Snapshot(id, "FAILED", null, 0, 0, true, true, "Backup or restore failed.", job.startedAt, Instant.now(), Instant.now());
             throw e;
         } finally { active.remove(); }
     }

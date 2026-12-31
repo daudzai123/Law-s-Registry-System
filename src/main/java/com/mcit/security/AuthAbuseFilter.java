@@ -68,14 +68,19 @@ public final class AuthAbuseFilter extends OncePerRequestFilter {
             try {
                 guard.checkIp(operation, ip);
             } catch (AuthAbuseGuard.Throttled ex) {
-                response.setStatus(429);
-                response.setHeader("Retry-After", Long.toString(ex.retryAfter()));
-                response.setHeader("Cache-Control", "no-store");
-                response.setContentType("application/json");
-                response.getWriter().write("{\"error\":\"Too many attempts. Try again later.\"}");
+                reject(request, response, ex);
                 return;
             }
         }
         chain.doFilter(request, response);
+    }
+
+    static void reject(HttpServletRequest request, HttpServletResponse response, AuthAbuseGuard.Throttled ex)
+            throws IOException {
+        response.setStatus(429);
+        response.setHeader("Retry-After", Long.toString(ex.retryAfter()));
+        response.setHeader("Cache-Control", "no-store");
+        response.setContentType("application/json;charset=UTF-8");
+        response.getWriter().write("{\"error\":\"" + ex.message(request.getLocale()) + "\"}");
     }
 }

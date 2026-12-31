@@ -32,6 +32,12 @@ public class Law {
     @Column(name = "collection2")
     private String collection2;
 
+    @Column(name = "collection2_dr", columnDefinition = "text")
+    private String collection2Dr;
+
+    @Column(name = "collection2_eng", columnDefinition = "text")
+    private String collection2Eng;
+
     @Column(name = "collection_list_eng", columnDefinition = "text")
     private String collectionListEng;
 

@@ -1,5 +1,7 @@
 package com.mcit.controller;
 
+import jakarta.validation.constraints.*;
+
 import com.mcit.security.AuthAbuseGuard;
 import com.mcit.security.AuthSessions;
 import com.mcit.security.SessionCookies;
@@ -14,7 +16,6 @@ import com.mcit.exception.ResourceNotFoundException;
 import com.mcit.repo.ForgotPasswordRepository;
 import com.mcit.repo.UserRepository;
 import com.mcit.service.ActivityLogService;
-import com.mcit.service.FileStorageService;
 import com.mcit.service.ForgotPasswordService;
 import com.mcit.service.MyUserDetailService;
 import jakarta.validation.Valid;
@@ -39,21 +40,19 @@ public class UserController {
     private final UserRepository userRepository;
     private final MyUserDetailService myUserDetailService;
     private final ForgotPasswordService forgotPasswordService;
-    private final FileStorageService fileStorageService;
     private final ActivityLogService activityLogService;
 
-    public UserController(UserRepository userRepository, MyUserDetailService myUserDetailService, ForgotPasswordRepository forgotPasswordRepository, ForgotPasswordService forgotPasswordService, FileStorageService fileStorageService, ActivityLogService activityLogService) {
+    public UserController(UserRepository userRepository, MyUserDetailService myUserDetailService, ForgotPasswordRepository forgotPasswordRepository, ForgotPasswordService forgotPasswordService, ActivityLogService activityLogService) {
         this.userRepository = userRepository;
         this.myUserDetailService = myUserDetailService;
         this.forgotPasswordService = forgotPasswordService;
-        this.fileStorageService = fileStorageService;
         this.activityLogService = activityLogService;
     }
 
     @Transactional
     @PatchMapping("/{id}")
     public ResponseEntity<UserDetailsResponse> updateUser(
-            @PathVariable Long id,
+            @PathVariable @Positive Long id,
             @Valid @RequestBody UpdateUserRequest updates,
             @AuthenticationPrincipal SessionPrincipal caller
     ) {
@@ -83,7 +82,7 @@ public class UserController {
     }
 
     @GetMapping("/{id}")
-    public ResponseEntity<UserDetailsResponse> getUserById(@PathVariable Long id) {
+    public ResponseEntity<UserDetailsResponse> getUserById(@PathVariable @Positive Long id) {
         return ResponseEntity.of(userRepository.findById(id).map(UserDetailsResponse::from));
     }
 
@@ -93,7 +92,7 @@ public class UserController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "10") int size,
             @RequestParam(defaultValue = "id,asc") String[] sort,
-            @RequestParam(required = false) String username,
+            @RequestParam(required = false) @Size(max = 1024) String username,
             @RequestParam(required = false) Role role
     ) {
         Page<User> result = myUserDetailService.getUsersPaginated(page, size, sort, username, role);
@@ -143,13 +142,13 @@ public class UserController {
     }
 
     @GetMapping("/search")
-    public List<UserDetailsResponse> searchUsers(@RequestParam String username) {
+    public List<UserDetailsResponse> searchUsers(@RequestParam @Size(max = 1024) String username) {
         return Collections.singletonList(UserDetailsResponse.from(myUserDetailService.findByUsername(username)));
     }
 
     @GetMapping("/search-paginated")
     public Page<UserDetailsResponse> searchUsersPaginated(
-            @RequestParam String username,
+            @RequestParam @Size(max = 1024) String username,
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "5") int size,
             @RequestParam(defaultValue = "id") String sortBy) {
@@ -159,17 +158,12 @@ public class UserController {
 
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> deleteUser(
-            @PathVariable Long id,
+            @PathVariable @Positive Long id,
             @AuthenticationPrincipal SessionPrincipal caller
     ) {
         User user = userRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException(
                         "User not found with id: " + id));
-
-        if (user.getProfileImage() != null && !user.getProfileImage().isBlank()) {
-            String fileName = user.getProfileImage().replace("profileImages/", "");
-            fileStorageService.deleteProfileImage(fileName);
-        }
 
         userRepository.delete(user);
 
@@ -220,13 +214,13 @@ public class UserController {
             @AuthenticationPrincipal SessionPrincipal caller) {
         abuseGuard.checkRecoveryAccount(AuthAbuseGuard.Operation.RESET_REQUEST, "account:" + caller.userId());
         abuseGuard.checkRecoveryAccount(AuthAbuseGuard.Operation.RESET_REQUEST,
-                "target:" + abuseGuard.submittedKey(request.email()));
-        return forgotPasswordService.createOtpCode(request, caller.userId());
+                "target:" + abuseGuard.submittedKey(java.util.Objects.toString(request.email(), "")));
+        return forgotPasswordService.createOtpCode(request, caller);
     }
 
     @PutMapping("/change-password")
     public ResponseEntity<String> changePassword(
-            @RequestBody ChangePasswordRequest request,
+            @Valid @RequestBody ChangePasswordRequest request,
             @AuthenticationPrincipal SessionPrincipal userDetails, HttpServletResponse response
     ) {
         myUserDetailService.changePassword(userDetails.userId(), request);

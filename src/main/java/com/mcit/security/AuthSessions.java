@@ -116,6 +116,12 @@ public class AuthSessions {
     @Transactional
     public void revokeUser(long userId) {
         jdbc.update("UPDATE lawmis_auth.session SET revoked_at=clock_timestamp() WHERE user_id=? AND revoked_at IS NULL", userId);
+        discardResets(userId);
+    }
+
+    // Caller holds the account lock. A new challenge also supersedes prior reset grants.
+    @Transactional
+    public void discardResets(long userId) {
         jdbc.update("DELETE FROM lawmis_auth.reset WHERE user_id=?", userId);
     }
 

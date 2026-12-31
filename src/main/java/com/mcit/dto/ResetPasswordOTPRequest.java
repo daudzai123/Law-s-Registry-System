@@ -1,5 +1,7 @@
 package com.mcit.dto;
 
+import jakarta.validation.constraints.Size;
+
 public record ResetPasswordOTPRequest(
-        String email
+        @Size(max = 1024) String email
 ){}

@@ -35,7 +35,7 @@ import java.util.List;
 
 @Configuration
 @EnableWebSecurity
-@EnableConfigurationProperties(SessionPolicy.class)
+@EnableConfigurationProperties({SessionPolicy.class, ApiAbuseFilter.Policy.class})
 public class SecurityConfiguration {
 
     private final MyUserDetailService userDetailService;
@@ -78,7 +78,7 @@ public class SecurityConfiguration {
     /* -------------------- Security Filter Chain -------------------- */
 
     @Bean
-    public SecurityFilterChain securityFilterChain(HttpSecurity http, AuthAbuseGuard abuseGuard, SessionPolicy policy,
+    public SecurityFilterChain securityFilterChain(HttpSecurity http, AuthAbuseGuard abuseGuard, SessionPolicy policy, ApiAbuseFilter.Policy limits,
             JwtUtilityClass jwt, AuthSessions sessions,
             @Value("${lawmis.auth-abuse.trusted-proxies:}") String trustedProxies) throws Exception {
         return http
@@ -144,6 +144,8 @@ public class SecurityConfiguration {
                 .formLogin(AbstractHttpConfigurer::disable)
                 .addFilterAfter(new SessionCsrfFilter(policy), CorsFilter.class)
                 .addFilterAfter(new AuthAbuseFilter(abuseGuard, trustedProxies), SessionCsrfFilter.class)
+                .addFilterAfter(new ApiAbuseFilter(limits, () -> System.nanoTime() / 1_000_000),
+                        org.springframework.security.web.access.intercept.AuthorizationFilter.class)
                 .addFilterBefore(new JwtAuthenticationFilter(jwt, sessions), UsernamePasswordAuthenticationFilter.class)
                 .build();
     }
@@ -154,25 +156,13 @@ public class SecurityConfiguration {
     public CorsConfigurationSource corsConfigurationSource(SessionPolicy policy) {
         CorsConfiguration configuration = new CorsConfiguration();
 
-        var allowedOrigins = new java.util.ArrayList<>(List.of(
-                "http://localhost:3000",
-                "https://localhost:3000",
-                "http://103.132.98.195:3000",
-                "https://103.132.98.195:3000",
-                "http://103.132.98.195"
-
-        ));
-        allowedOrigins.add(policy.browserOrigin());
-        String publicOrigin = System.getenv("LAWMIS_PUBLIC_ORIGIN");
-        if (publicOrigin != null && !publicOrigin.isBlank()) {
-            allowedOrigins.add(publicOrigin);
-        }
-        configuration.setAllowedOrigins(allowedOrigins);
+        // Match the exact origin already required by SessionCsrfFilter.
+        configuration.setAllowedOrigins(List.of(policy.browserOrigin()));
 
         configuration.setAllowedMethods(
-                List.of("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+                List.of("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
         );
-        configuration.setAllowedHeaders(List.of("*"));
+        configuration.setAllowedHeaders(List.of("Accept", "Content-Type", "X-LawMIS-Request", "Range", "If-Range"));
         configuration.setAllowCredentials(true);
         configuration.addExposedHeader("Retry-After");
         configuration.setMaxAge(3600L);

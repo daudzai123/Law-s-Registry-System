@@ -13,7 +13,6 @@ import jakarta.mail.MessagingException;
 import jakarta.mail.internet.MimeMessage;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ResponseEntity;
-import org.springframework.mail.MailException;
 import org.springframework.mail.javamail.JavaMailSender;
 import com.mcit.security.AuthAbuseGuard;
 import org.springframework.mail.javamail.MimeMessageHelper;
@@ -22,7 +21,16 @@ import org.springframework.stereotype.Service;
 
 import java.time.LocalDateTime;
 import java.util.Objects;
-import java.util.UUID;
+import java.util.List;
+import java.time.Duration;
+import java.security.SecureRandom;
+import java.security.MessageDigest;
+import java.nio.charset.StandardCharsets;
+import java.util.Base64;
+import com.mcit.jwt.JwtUtilityClass;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
+import org.springframework.web.util.HtmlUtils;
 
 @Service
 public class ForgotPasswordService {
@@ -47,35 +55,68 @@ public class ForgotPasswordService {
 
     private static final String RECOVERY_RESPONSE = "If the account exists, a code will be sent.";
 
-    // Generate and send OTP
-    public ResponseEntity<String> createOtpCode(ResetPasswordOTPRequest request, long userId) {
-        String email = request.email();
-        User user = userRepository.findById(userId).filter(account -> email.equals(account.getEmail())).orElse(null);
+    @Autowired private JwtUtilityClass credentials;
+    @Autowired private AuthAbuseGuard.Policy limits;
 
-        if (user == null) {
-            return ResponseEntity.ok(RECOVERY_RESPONSE);
-        }
+    private static final SecureRandom RANDOM = new SecureRandom();
+    private static final String ALPHABET = "23456789abcdefghijkmnpqrstuvwxyz";
+    private static final String VERSION = "v2:";
+    private static final Duration LIFETIME = Duration.ofMinutes(5);
+    private static final int MAX_TRIES = 5;
 
-        String otpCode = generateOtp();
+    // Serialize issuance and verification on the same row as password changes.
+    @Transactional
+    public ResponseEntity<String> createOtpCode(ResetPasswordOTPRequest request, SessionPrincipal caller) {
+        var response = ResponseEntity.ok(RECOVERY_RESPONSE);
+        User user = userRepository.findByIdForUpdate(caller.userId()).orElse(null);
+        if (user == null || user.getEmail() == null || !user.getEmail().equals(request.email())
+                || sessions.activePrincipal(new JwtUtilityClass.AccessClaims(caller.userId(), caller.sessionId())) == null)
+            return response;
 
-        ForgotPassword forgotPassword = new ForgotPassword();
-        forgotPassword.setOtpCode(otpCode);
-        forgotPassword.setOtpExpirationDate(LocalDateTime.now().plusMinutes(5));
-        forgotPassword.setIsUsed(false);
-        forgotPassword.setCreatedDate(LocalDateTime.now());
-        forgotPassword.setUser(user);
+        LocalDateTime now = LocalDateTime.now();
+        Duration window = limits.resetRequestWindow();
+        var recent = challenges(caller, now.minus(window).minus(LIFETIME));
+        if (recent.stream().filter(row -> row.getCreatedDate().isAfter(now.minus(window))).count()
+                >= limits.resetRequestsPerAccount()) return response;
 
-        forgotPasswordRepository.save(forgotPassword);
+        recent.forEach(row -> row.setIsUsed(true));
+        sessions.discardResets(caller.userId());
+        String code = generateOtp();
+        var challenge = new ForgotPassword();
+        challenge.setUser(user);
+        challenge.setCreatedDate(now);
+        challenge.setOtpExpirationDate(now.plus(LIFETIME));
+        challenge.setIsUsed(false);
+        // Allocate the unique database ID without ever persisting the submitted secret.
+        challenge.setOtpCode("pending");
+        forgotPasswordRepository.saveAndFlush(challenge);
+        challenge.setOtpCode(VERSION + digest(challenge, caller, user.getEmail(), code));
 
-        sendOtpEmail(user.getEmail(), otpCode, user.getFirstname(), user.getLastname());
+        String destination = user.getEmail();
+        String first = user.getFirstname(), last = user.getLastname();
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override public void afterCommit() {
+                sendOtpEmail(destination, code, first, last);
+            }
+        });
+        return response;
+    }
 
-        return ResponseEntity.ok(RECOVERY_RESPONSE);
+    private List<ForgotPassword> challenges(SessionPrincipal caller, LocalDateTime since) {
+        return forgotPasswordRepository.recentChallenges(caller.userId(), since);
+    }
+
+    private String digest(ForgotPassword challenge, SessionPrincipal caller, String email, String code) {
+        String address = Base64.getEncoder().encodeToString(email.getBytes(StandardCharsets.UTF_8));
+        return credentials.otpHash(
+                caller.userId() + ":" + caller.sessionId() + ":" + challenge.getId() + ":" + address + ":" + code);
     }
 
     @Transactional
     public ResponseEntity<String> requestPasswordReset(String resetToken, ResetPasswordRequest request,
             SessionPrincipal caller) {
-        if (request.newPassword() == null || !Objects.equals(request.newPassword(), request.confirmNewPassword())) {
+        if (request.newPassword() == null || request.newPassword().isBlank()
+                || !Objects.equals(request.newPassword(), request.confirmNewPassword())) {
             return ResponseEntity.badRequest().body("The New Password and Confirm New Password don't match");
         }
         if (!sessions.consumeReset(caller, resetToken)) {
@@ -90,18 +131,47 @@ public class ForgotPasswordService {
 
     @Transactional
     public String validateOtpCode(ResetPasswordRequest request, SessionPrincipal caller) {
-        if (request.otpCode() == null || userRepository.findByIdForUpdate(caller.userId()).isEmpty()) return null;
-        var otp = forgotPasswordRepository.findFirstByUserIdAndIsUsedFalseOrderByCreatedDateDescIdDesc(caller.userId());
-        if (otp == null || !isOTPValid(otp) || !request.otpCode().equals(otp.getOtpCode())) return null;
+        User user = userRepository.findByIdForUpdate(caller.userId()).orElse(null);
+        if (user == null || !Boolean.TRUE.equals(user.getIsActive()) || user.getEmail() == null) return null;
+        LocalDateTime now = LocalDateTime.now();
+        var recent = challenges(caller, now.minus(limits.otpWindow()).minus(LIFETIME));
+        if (recent.isEmpty()) return null;
+        var challenge = recent.get(0);
+        if (!challenge.getOtpCode().startsWith(VERSION) || !Boolean.FALSE.equals(challenge.getIsUsed()) || challenge.getOtpExpirationDate() == null
+                || !now.isBefore(challenge.getOtpExpirationDate()) || challenge.getCreatedDate().isAfter(now))
+            return null;
+
+        // version:<HMAC hex>[:<attempt epoch millis>...]. Count attempts even on superseded rows.
+        long instant = System.currentTimeMillis();
+        int attempts = 0;
+        for (var row : recent) {
+            String[] fields = row.getOtpCode().split(":", -1);
+            if (fields.length < 2 || fields.length > MAX_TRIES + 2 || !fields[1].matches("[0-9a-f]{64}"))
+                return null;
+            for (int i = 2; i < fields.length; i++) {
+                if (!fields[i].matches("[0-9]{1,15}")) return null;
+                if (Long.parseLong(fields[i]) > instant - limits.otpWindow().toMillis()) attempts++;
+            }
+        }
+        String stored = challenge.getOtpCode();
+        String[] parts = stored.split(":");
+        if (attempts >= limits.otpPerAccount() || parts.length >= MAX_TRIES + 2) return null;
+        challenge.setOtpCode(stored + ":" + instant);
+        if (parts.length == MAX_TRIES + 1) challenge.setIsUsed(true);
+        String code = request.otpCode();
+        if (code == null || !code.matches("[a-z0-9]{6}")) return null;
+        String expected = digest(challenge, caller, user.getEmail(), code);
+        if (!MessageDigest.isEqual(expected.getBytes(StandardCharsets.US_ASCII),
+                parts[1].getBytes(StandardCharsets.US_ASCII))) return null;
         String reset = sessions.issueReset(caller);
-        if (reset != null) otp.setIsUsed(true);
+        if (reset != null) challenge.setIsUsed(true);
         return reset;
     }
 
-    // === Utility Methods ===
-
     private String generateOtp() {
-        return UUID.randomUUID().toString().replace("-", "").substring(0, 6);
+        var code = new StringBuilder(6);
+        for (int i = 0; i < 6; i++) code.append(ALPHABET.charAt(RANDOM.nextInt(ALPHABET.length())));
+        return code.toString();
     }
 
     private void sendOtpEmail(String recipientEmail, String otpCode, String firstName, String lastName) {
@@ -118,7 +188,7 @@ public class ForgotPasswordService {
 
                     "    <h2 style='color: #2c3e50; margin-bottom: 20px;'>Password Reset Request</h2>" +
 
-                    "    <p style='font-size: 14px; color: #333;'>Dear <strong>" + firstName + " " + lastName + "</strong>,</p>" +
+                    "    <p style='font-size: 14px; color: #333;'>Dear <strong>" + HtmlUtils.htmlEscape(firstName + " " + lastName) + "</strong>,</p>" +
 
                     "    <p style='font-size: 14px; color: #333;'>We received a request to reset your password for your account.</p>" +
 
@@ -146,15 +216,9 @@ public class ForgotPasswordService {
             helper.setText(body, true);
             javaMailSender.send(message);
 
-        } catch (MessagingException | MailException e) {
+        } catch (MessagingException | RuntimeException e) {
             abuseGuard.recoveryDeliveryFailed();
         }
-    }
-
-    private boolean isOTPValid(ForgotPassword forgotPassword) {
-        return forgotPassword.getOtpCode() != null &&
-                forgotPassword.getOtpExpirationDate() != null &&
-                forgotPassword.getOtpExpirationDate().isAfter(LocalDateTime.now());
     }
 
 }

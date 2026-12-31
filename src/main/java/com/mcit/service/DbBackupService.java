@@ -43,13 +43,14 @@ public class DbBackupService {
   public List<BackupDTO> getAllBackup(){return repository.findAll().stream().map(b->{BackupDTO d=new BackupDTO();d.setId(b.getId());d.setBackupPath(b.getBackupPath());d.setCreated_at(b.getCreated_at());d.setCreator(b.getCreatername()==null?null:b.getCreatername().getId());return d;}).toList();}
   public String deleteBackup(Long id){synchronized(lock){BackupDB b=repository.findById(id).orElseThrow(()->new ResourceNotFoundException("Backup not found."));try{Files.deleteIfExists(file(b.getBackupPath()));repository.delete(b);return "Backup deleted successfully.";}catch(IOException e){throw new IllegalStateException("Backup is locked or could not be deleted.",e);}}}
   public void downloadSql(HttpServletResponse response,String name)throws IOException{streamDownload(response,file(name));}
-  public String createDownloadTicket(String name, UUID sessionId) {
+  public synchronized String createDownloadTicket(String name, UUID sessionId) {
     Path backup = file(name);
     if (!Files.isRegularFile(backup)) {
       throw new ResourceNotFoundException("Backup file not found on this server.");
     }
     Instant now = Instant.now();
     downloadTickets.entrySet().removeIf(entry -> !entry.getValue().expiresAt().isAfter(now));
+    if (downloadTickets.size() >= 1024) throw new com.mcit.security.AuthAbuseGuard.Throttled(60);
     String ticket = UUID.randomUUID().toString();
     downloadTickets.put(ticket, new DownloadTicket(backup.getFileName().toString(),
         sessionId, now.plus(Duration.ofMinutes(10))));
@@ -308,7 +309,18 @@ public class DbBackupService {
   }
 
   private String sha256(Path p)throws IOException{try(InputStream in=Files.newInputStream(p)){return sha256(in);}}private String sha256(InputStream in)throws IOException{try{MessageDigest d=MessageDigest.getInstance("SHA-256");byte[] b=new byte[1024*1024];int n;while((n=in.read(b))!=-1)d.update(b,0,n);return HexFormat.of().formatHex(d.digest());}catch(Exception e){throw new IOException("SHA-256 unavailable",e);}}
-  private Path file(String n){if(n==null||n.contains("..")||n.contains("/")||n.contains("\\")||n.matches(".*%2f.*"))throw new IllegalArgumentException("Invalid backup filename.");return Paths.get(backupPath).toAbsolutePath().normalize().resolve(n);}private List<String> command(String e,String...a){URI u=URI.create(datasourceUrl.substring(6));List<String> c=new ArrayList<>(List.of(e,"--no-password","-h",u.getHost(),"-p",String.valueOf(u.getPort()<0?5432:u.getPort()),"-U",username,"-d",u.getPath().substring(1)));c.addAll(List.of(a));return c;}private void deleteTree(Path r)throws IOException{if(r==null||!Files.exists(r))return;try(Stream<Path> p=Files.walk(r)){p.sorted(Comparator.reverseOrder()).forEach(x->{try{Files.deleteIfExists(x);}catch(IOException e){throw new UncheckedIOException(e);}});}}
+  private Path file(String n) {
+    if (n == null || n.isBlank() || n.chars().anyMatch(Character::isISOControl)
+        || n.contains("..") || n.contains("/") || n.contains("\\") || n.contains("%2f"))
+      throw new IllegalArgumentException("Invalid backup filename.");
+    Path root = Paths.get(backupPath).toAbsolutePath().normalize();
+    Path path = root.resolve(n).normalize();
+    if (!root.equals(path.getParent()) || Path.of(n).getRoot() != null)
+      throw new IllegalArgumentException("Invalid backup filename.");
+    return path;
+  }
+
+  private List<String> command(String e,String...a){URI u=URI.create(datasourceUrl.substring(6));List<String> c=new ArrayList<>(List.of(e,"--no-password","-h",u.getHost(),"-p",String.valueOf(u.getPort()<0?5432:u.getPort()),"-U",username,"-d",u.getPath().substring(1)));c.addAll(List.of(a));return c;}private void deleteTree(Path r)throws IOException{if(r==null||!Files.exists(r))return;try(Stream<Path> p=Files.walk(r)){p.sorted(Comparator.reverseOrder()).forEach(x->{try{Files.deleteIfExists(x);}catch(IOException e){throw new UncheckedIOException(e);}});}}
   public static class Manifest{public String backupId,application,backupVersion,createdAt,databaseType,databaseBackupFormat,databaseBackupFile,databaseBackupSha256,attachmentRoot,applicationVersion;public long attachmentCount,totalAttachmentBytes,lawAttachmentRecordCount;public List<Attachment> attachments=new ArrayList<>();public List<String> missingReferencedAttachments=new ArrayList<>();}public static class Attachment{public String relativePath,sha256;public long size;}
   private record DownloadTicket(String fileName, UUID sessionId, Instant expiresAt) {}
 }

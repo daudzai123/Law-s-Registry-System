@@ -1,5 +1,7 @@
 package com.mcit.controller;
 
+import jakarta.validation.constraints.*;
+
 import com.mcit.entity.Law;
 import com.mcit.entity.LawAttachment;
 import com.mcit.repo.LawAttachmentRepository;
@@ -42,7 +44,7 @@ public class PublicDocumentsController {
     }
 
     @GetMapping("/documents/{id}")
-    public Document document(@PathVariable long id) {
+    public Document document(@PathVariable @Positive long id) {
         Law law = publicLaw(id);
         List<FileLink> links = attachments.findByLawId(id).stream()
                 .map(file -> new FileLink(file.getId(), file.getLanguage(), file.getFileName())).toList();
@@ -53,7 +55,7 @@ public class PublicDocumentsController {
     }
 
     @GetMapping("/document-index")
-    public List<Title> index(@RequestParam(defaultValue = "0") long after) {
+    public List<Title> index(@RequestParam(defaultValue = "0") @PositiveOrZero long after) {
         return jdbc.query("""
                 SELECT id, title_ps, title_dr, title_eng FROM laws
                 WHERE is_public AND id > ? ORDER BY id LIMIT 500
@@ -61,9 +63,9 @@ public class PublicDocumentsController {
     }
 
     @GetMapping("/documents/{id}/file")
-    public ResponseEntity<Resource> file(@PathVariable long id,
-                                         @RequestParam(required = false) Long attachmentId,
-                                         @RequestParam(required = false) String language,
+    public ResponseEntity<Resource> file(@PathVariable @Positive long id,
+                                         @RequestParam(required = false) @Positive Long attachmentId,
+                                         @RequestParam(required = false) @Size(max = 1024) String language,
                                          @RequestParam(defaultValue = "false") boolean preview,
                                          HttpServletRequest request) {
         Law law = publicLaw(id);
@@ -91,7 +93,7 @@ public class PublicDocumentsController {
 
     @PostMapping("/page-view")
     @ResponseStatus(HttpStatus.NO_CONTENT)
-    public void view(@RequestParam UUID eventId, @RequestParam(required = false) Long lawId,
+    public void view(@RequestParam UUID eventId, @RequestParam(required = false) @Positive Long lawId,
                      @RequestParam(defaultValue = "false") boolean home, HttpServletRequest request) {
         if (isBrowserActivity(request)) {
             record(eventId, lawId != null ? "DOCUMENT_VIEW" : home ? "HOME_VIEW" : "CATALOG_VIEW",
